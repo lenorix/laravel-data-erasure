@@ -7,7 +7,7 @@
         ":package_slug"
     ],
     "homepage": "https://github.com/:vendor_slug/:package_slug",
-    "license": "MIT",
+    "license": "Unlicense",
     "authors": [
         {
             "name": ":author_name",
