@@ -1,12 +1,12 @@
 <?php
 
-namespace VendorName\Skeleton\Commands;
+namespace Lenorix\LaravelDataErasure\Commands;
 
 use Illuminate\Console\Command;
 
-class SkeletonCommand extends Command
+class LaravelDataErasureCommand extends Command
 {
-    public $signature = 'skeleton';
+    public $signature = 'laravel-data-erasure';
 
     public $description = 'My command';
 

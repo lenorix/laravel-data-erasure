@@ -1,17 +1,17 @@
 {
-    "name": ":vendor_slug/:package_slug",
-    "description": ":package_description",
+    "name": "lenorix/laravel-data-erasure",
+    "description": "Data erasure for Laravel PHP. Support for data deletion, custom anonymization and persistent JSONL journals. Automatic erasure replay after backup restoration. Designed to help comply with GDPR, LGPD, CCPA/CPRA, PIPL, APPI and PDPA.",
     "keywords": [
-        ":vendor_name",
+        "lenorix",
         "laravel",
-        ":package_slug"
+        "laravel-data-erasure"
     ],
-    "homepage": "https://github.com/:vendor_slug/:package_slug",
+    "homepage": "https://github.com/lenorix/laravel-data-erasure",
     "license": "Unlicense",
     "authors": [
         {
-            "name": ":author_name",
-            "email": "author@domain.com",
+            "name": "Jesus Hernandez",
+            "email": "jesushdez@protonmail.com",
             "role": "Developer"
         }
     ],
@@ -30,18 +30,17 @@
         "pestphp/pest-plugin-laravel": "^4.0",
         "phpstan/extension-installer": "^1.4",
         "phpstan/phpstan-deprecation-rules": "^2.0",
-        "phpstan/phpstan-phpunit": "^2.0",
-        "spatie/laravel-ray": "^1.35"
+        "phpstan/phpstan-phpunit": "^2.0"
     },
     "autoload": {
         "psr-4": {
-            "VendorName\\Skeleton\\": "src/",
-            "VendorName\\Skeleton\\Database\\Factories\\": "database/factories/"
+            "Lenorix\\LaravelDataErasure\\": "src/",
+            "Lenorix\\LaravelDataErasure\\Database\\Factories\\": "database/factories/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "VendorName\\Skeleton\\Tests\\": "tests/",
+            "Lenorix\\LaravelDataErasure\\Tests\\": "tests/",
             "Workbench\\App\\": "workbench/app/"
         }
     },
@@ -63,10 +62,10 @@
     "extra": {
         "laravel": {
             "providers": [
-                "VendorName\\Skeleton\\SkeletonServiceProvider"
+                "Lenorix\\LaravelDataErasure\\LaravelDataErasureServiceProvider"
             ],
             "aliases": {
-                "Skeleton": "VendorName\\Skeleton\\Facades\\Skeleton"
+                "LaravelDataErasure": "Lenorix\\LaravelDataErasure\\Facades\\LaravelDataErasure"
             }
         }
     },
