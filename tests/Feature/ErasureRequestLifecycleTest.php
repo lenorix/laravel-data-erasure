@@ -151,3 +151,17 @@ it('blocks upsert and increment', function () {
     expect(fn () => ErasureRequest::query()->increment('id'))->toThrow(ForbiddenOperationException::class)
         ->and(fn () => ErasureRequest::query()->upsert([], ['id']))->toThrow(ForbiddenOperationException::class);
 })->group('INV-050');
+
+it('keeps the guards for quiet saves, observers and incrementEach', function () {
+    $request = ErasureRequest::factory()->create();
+
+    $request->record_id = 'zzz';
+    expect(fn () => $request->saveQuietly())->toThrow(ImmutableFieldException::class);
+
+    ErasureRequest::updating(fn () => ErasureRequest::query()->update(['record_id' => 'HACK']));
+    $other = ErasureRequest::factory()->create();
+    $other->executed_at = now();
+    expect(fn () => $other->save())->toThrow(ErasureException::class);
+
+    expect(fn () => ErasureRequest::query()->incrementEach(['effective_at' => 1]))->toThrow(ForbiddenOperationException::class);
+})->group('INV-050');

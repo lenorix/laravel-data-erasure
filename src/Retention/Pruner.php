@@ -14,7 +14,6 @@ use Lenorix\LaravelDataErasure\Journal\Compactor;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\Casts\UtcDateTime;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
-use Lenorix\LaravelDataErasure\Recovery\Reconciler;
 use Throwable;
 
 /**
@@ -35,7 +34,6 @@ final readonly class Pruner
         private Compactor $compactor,
         private ErasureConfig $config,
         private Dispatcher $events,
-        private Reconciler $reconciler,
     ) {}
 
     public function prune(bool $dryRun = false, ?CarbonImmutable $now = null): PruneResult
@@ -55,17 +53,14 @@ final readonly class Pruner
         }
 
         $expired = function (ErasureRecord $folded) use ($now): bool {
-            // The journal may know less than the database (and the database less than the
-            // journal): decide on what both know together, never on one alone.
+            // When the database holds the request, its verdict is the one that will be
+            // applied to the table, so the journal follows it: a line is dropped only if
+            // the row is going to be removed too, and kept otherwise.
             $row = ErasureRequest::withTrashed()->find($folded->id);
 
-            if ($row === null) {
-                return $this->policy->isExpired($folded, $now);
-            }
-
-            $merge = $this->reconciler->merge(ErasureRecord::fromModel($row), $folded);
-
-            return $merge->record !== null && $this->policy->isExpired($merge->record, $now);
+            return $row === null
+                ? $this->policy->isExpired($folded, $now)
+                : $this->policy->isExpired(ErasureRecord::fromModel($row), $now);
         };
 
         foreach ($this->journal->destinations() as $destination) {

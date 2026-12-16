@@ -154,7 +154,14 @@ class ErasureRequest extends Model
 
     protected function performUpdate(Builder $query)
     {
-        return ErasureRequestBuilder::allowingModelSave(fn () => parent::performUpdate($query));
+        // Also covers saveQuietly() and withoutEvents(), which skip the saving event.
+        $this->guardLifecycle();
+
+        if ($query instanceof ErasureRequestBuilder) {
+            $query->allowModelSave();
+        }
+
+        return parent::performUpdate($query);
     }
 
     public function newEloquentBuilder($query): ErasureRequestBuilder

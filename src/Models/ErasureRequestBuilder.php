@@ -18,26 +18,19 @@ use Lenorix\LaravelDataErasure\Exceptions\ImmutableFieldException;
  */
 final class ErasureRequestBuilder extends Builder
 {
-    private static int $modelSaves = 0;
+    private bool $modelSave = false;
 
     /**
-     * A model's own save() goes through update(); model-level guards already
-     * validated it. Only that path may pass without a package operation.
+     * Marks THIS builder as the one a model's own save() uses (model-level guards
+     * already validated it). Other builders, such as those of observers, stay guarded.
      *
-     * @template TReturn
-     *
-     * @param  callable(): TReturn  $callback
-     * @return TReturn
+     * @internal
      */
-    public static function allowingModelSave(callable $callback): mixed
+    public function allowModelSave(): self
     {
-        self::$modelSaves++;
+        $this->modelSave = true;
 
-        try {
-            return $callback();
-        } finally {
-            self::$modelSaves--;
-        }
+        return $this;
     }
 
     /**
@@ -62,7 +55,7 @@ final class ErasureRequestBuilder extends Builder
 
     public function update(array $values)
     {
-        if (ErasureRequest::inPackageOperation() || self::$modelSaves > 0) {
+        if (ErasureRequest::inPackageOperation() || $this->modelSave) {
             return parent::update($values);
         }
 
@@ -93,6 +86,16 @@ final class ErasureRequestBuilder extends Builder
     public function increment($column, $amount = 1, array $extra = [])
     {
         throw ForbiddenOperationException::make('Increment', 'Requests have no counters.');
+    }
+
+    public function incrementEach(array $columns, array $extra = [])
+    {
+        throw ForbiddenOperationException::make('Increment', 'Requests have no counters.');
+    }
+
+    public function decrementEach(array $columns, array $extra = [])
+    {
+        throw ForbiddenOperationException::make('Decrement', 'Requests have no counters.');
     }
 
     public function decrement($column, $amount = 1, array $extra = [])
