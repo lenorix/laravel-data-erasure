@@ -94,13 +94,13 @@ it('protects immutable fields against mass updates', function () {
     ErasureRequest::query()->whereKey($request->id)->update(['record_id' => 'x']);
 })->throws(ImmutableFieldException::class)->group('INV-050');
 
-it('lets state fields change', function () {
+it('lets only informative fields change on the model', function () {
     $request = ErasureRequest::factory()->create();
     $at = CarbonImmutable::parse('2026-12-20 10:00:00', 'UTC');
 
-    $request->update(['executed_at' => $at, 'updated_at' => $at]);
+    $request->update(['updated_at' => $at]);
 
-    expect($request->fresh()->executed_at->equalTo($at))->toBeTrue();
+    expect($request->fresh()->updated_at->equalTo($at))->toBeTrue();
 });
 
 it('forbids mass delete', function () {
@@ -173,3 +173,20 @@ it('blocks truncate and insertOrIgnore', function () {
         ->and(fn () => ErasureRequest::query()->insertOrIgnore([['id' => 'x']]))->toThrow(ForbiddenOperationException::class)
         ->and(ErasureRequest::query()->count())->toBe(1);
 })->group('INV-050', 'INV-085');
+
+it('does not let a model save execute, un-execute or cancel a request without the proper paths', function (string $field, mixed $value) {
+    $request = ErasureRequest::factory()->executed()->create();
+
+    $request->{$field} = $value;
+    $request->save();
+})->with([
+    'cancel an executed request' => ['deleted_at', '2026-01-01 00:00:00'],
+    'clear the execution' => ['executed_at', null],
+    'lower the execution' => ['executed_at', '2001-01-01 00:00:00'],
+])->throws(ErasureException::class)->group('INV-020', 'INV-036');
+
+it('blocks updateOrInsert', function () {
+    $request = ErasureRequest::factory()->create();
+
+    expect(fn () => ErasureRequest::query()->updateOrInsert(['id' => $request->id], ['container' => 'hacked']))->toThrow(ForbiddenOperationException::class);
+})->group('INV-050');

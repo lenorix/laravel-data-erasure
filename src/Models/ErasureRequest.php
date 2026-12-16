@@ -181,8 +181,16 @@ class ErasureRequest extends Model
             }
         }
 
-        if ($this->isDirty('deleted_at') && $this->getOriginal('deleted_at') !== null) {
-            throw CannotRestoreCancelledRequest::make();
+        if ($this->isDirty('deleted_at')) {
+            if ($this->getOriginal('deleted_at') !== null) {
+                throw CannotRestoreCancelledRequest::make();
+            }
+
+            throw ForbiddenOperationException::make('Setting deleted_at', 'Cancel with delete() or LaravelDataErasure::cancel() so the cancellation reaches the journal.');
+        }
+
+        if ($this->isDirty('executed_at')) {
+            throw ForbiddenOperationException::make('Setting executed_at', 'Only the executor and the importer record executions.');
         }
     }
 

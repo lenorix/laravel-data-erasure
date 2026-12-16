@@ -101,6 +101,15 @@ final class ErasureRequestBuilder extends Builder
         throw ForbiddenOperationException::make('Truncate', 'Requests are only removed by the retention policy.');
     }
 
+    /**
+     * @param  array<array-key, mixed>  $attributes
+     * @param  array<array-key, mixed>  $values
+     */
+    public function updateOrInsert(array $attributes, $values = []): never
+    {
+        throw ForbiddenOperationException::make('updateOrInsert', 'Requests are written by the package only.');
+    }
+
     public function incrementEach(array $columns, array $extra = [])
     {
         throw ForbiddenOperationException::make('Increment', 'Requests have no counters.');

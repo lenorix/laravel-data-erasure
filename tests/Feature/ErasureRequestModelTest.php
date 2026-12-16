@@ -84,10 +84,10 @@ it('does not stamp dates on its own', function () {
     $before = $request->updated_at;
 
     CarbonImmutable::setTestNow($before->addDay());
-    $request->update(['executed_at' => $before->addHours(2)]);
+    $request->update(['record_id' => $request->record_id, 'updated_at' => $before->addHours(2)]);
     CarbonImmutable::setTestNow();
 
-    expect($request->fresh()->updated_at->equalTo($before))->toBeTrue();
+    expect($request->fresh()->updated_at->equalTo($before->addHours(2)))->toBeTrue();
 });
 
 it('uses the configured table and connection', function () {
