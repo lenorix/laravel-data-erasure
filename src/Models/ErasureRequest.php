@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lenorix\LaravelDataErasure\Models;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -149,6 +150,11 @@ class ErasureRequest extends Model
         self::withinPackageOperation(function () use ($at): void {
             $this->forceFill(['deleted_at' => $at, 'updated_at' => $at])->save();
         });
+    }
+
+    protected function performUpdate(Builder $query)
+    {
+        return ErasureRequestBuilder::allowingModelSave(fn () => parent::performUpdate($query));
     }
 
     public function newEloquentBuilder($query): ErasureRequestBuilder

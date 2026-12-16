@@ -82,6 +82,15 @@ final readonly class Compactor
                 foreach ($destination->reader->lines($size) as $line) {
                     if ($line->record === null) {
                         if ($bucket === 0) {
+                            if ($line->raw === null) {
+                                throw new JournalException("Line {$line->number} of the journal cannot be carried over: resolve it before compacting.");
+                            }
+
+                            // Not understood by this version (corrupt or newer format): never discard it.
+                            if (fwrite($handle, $line->raw."\n") === false) {
+                                throw new JournalException('Cannot write the compacted journal.');
+                            }
+
                             $invalid++;
                         }
 
@@ -131,21 +140,28 @@ final readonly class Compactor
             fclose($handle);
         }
 
-        $this->validate($temporary, $kept);
+        $this->validate($temporary, $kept, $invalid);
 
         return new CompactionResult($destination->path, $kept, $expired, $invalid);
     }
 
-    private function validate(string $temporary, int $expected): void
+    private function validate(string $temporary, int $expected, int $expectedInvalid): void
     {
         $valid = 0;
+        $invalid = 0;
 
         foreach ((new JournalReader($temporary))->lines() as $line) {
             if ($line->record === null) {
-                throw new JournalException('The compacted journal contains an invalid line.');
+                $invalid++;
+
+                continue;
             }
 
             $valid++;
+        }
+
+        if ($invalid !== $expectedInvalid) {
+            throw new JournalException('The compacted journal lost lines it could not understand.');
         }
 
         if ($valid !== $expected) {

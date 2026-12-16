@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lenorix\LaravelDataErasure\Models;
 
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Lenorix\LaravelDataErasure\Exceptions\CannotRestoreCancelledRequest;
 use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
@@ -17,6 +18,28 @@ use Lenorix\LaravelDataErasure\Exceptions\ImmutableFieldException;
  */
 final class ErasureRequestBuilder extends Builder
 {
+    private static int $modelSaves = 0;
+
+    /**
+     * A model's own save() goes through update(); model-level guards already
+     * validated it. Only that path may pass without a package operation.
+     *
+     * @template TReturn
+     *
+     * @param  callable(): TReturn  $callback
+     * @return TReturn
+     */
+    public static function allowingModelSave(callable $callback): mixed
+    {
+        self::$modelSaves++;
+
+        try {
+            return $callback();
+        } finally {
+            self::$modelSaves--;
+        }
+    }
+
     /**
      * Mass cancellation is not supported: every cancellation must be journaled.
      */
@@ -39,18 +62,41 @@ final class ErasureRequestBuilder extends Builder
 
     public function update(array $values)
     {
-        if (! ErasureRequest::inPackageOperation()) {
-            foreach (ErasureRequest::IMMUTABLE_FIELDS as $field) {
-                if (array_key_exists($field, $values)) {
-                    throw ImmutableFieldException::forField($field);
-                }
-            }
+        if (ErasureRequest::inPackageOperation() || self::$modelSaves > 0) {
+            return parent::update($values);
+        }
 
-            if (array_key_exists('deleted_at', $values) && $values['deleted_at'] === null) {
+        foreach (array_keys($values) as $column) {
+            $root = explode('->', (string) $column)[0];
+
+            if (in_array($root, ErasureRequest::IMMUTABLE_FIELDS, true)) {
+                throw ImmutableFieldException::forField($root);
+            }
+        }
+
+        if (array_key_exists('deleted_at', $values)) {
+            $value = $values['deleted_at'];
+
+            if ($value === null || $value instanceof Expression) {
                 throw CannotRestoreCancelledRequest::make();
             }
         }
 
-        return parent::update($values);
+        throw ForbiddenOperationException::make('Mass update', 'Change requests through their model, cancel() or the package commands, so every change reaches the journal.');
+    }
+
+    public function upsert(array $values, $uniqueBy, $update = null)
+    {
+        throw ForbiddenOperationException::make('Upsert', 'Requests are written by the package only.');
+    }
+
+    public function increment($column, $amount = 1, array $extra = [])
+    {
+        throw ForbiddenOperationException::make('Increment', 'Requests have no counters.');
+    }
+
+    public function decrement($column, $amount = 1, array $extra = [])
+    {
+        throw ForbiddenOperationException::make('Decrement', 'Requests have no counters.');
     }
 }

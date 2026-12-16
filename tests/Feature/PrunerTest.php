@@ -141,3 +141,25 @@ it('distinguishes cancellation from pruning', function () {
     expect(ErasureRequest::withTrashed()->find($request->id))->not->toBeNull()
         ->and(ErasureRequest::query()->find($request->id))->toBeNull();
 })->group('INV-095');
+
+it('does not drop from the journal a request the database keeps within retention', function () {
+    $gen = new RandomRecords(70);
+    $base = withState($gen->record(), null, null, '2020-01-01', '2020-01-01');
+    ErasureRequest::query()->forceCreate(withState($base, executed: '2000-01-01', deleted: '2026-01-01')->toModelAttributes());
+    writeSource($this->journalDir.'/erasure-log.jsonl', [withState($base, executed: '2000-01-01')]);
+
+    app(Pruner::class)->prune(false, CarbonImmutable::parse('2026-12-20', 'UTC'));
+
+    expect($this->journalLines())->toHaveCount(1)->and(ErasureRequest::withTrashed()->count())->toBe(1);
+})->group('INV-087');
+
+it('carries over lines it does not understand instead of discarding them', function () {
+    $path = $this->journalDir.'/erasure-log.jsonl';
+    $keep = withState((new RandomRecords(71))->record(), null, null, '2026-01-01', '2026-01-01');
+    writeSource($path, [$keep]);
+    file_put_contents($path, "{\"version\":2,\"id\":\"future\"}\n", FILE_APPEND);
+
+    app(Pruner::class)->prune(false, CarbonImmutable::parse('2026-12-20', 'UTC'));
+
+    expect(file_get_contents($path))->toContain('"version":2')->and(lineCount($path))->toBe(2);
+})->group('INV-087');

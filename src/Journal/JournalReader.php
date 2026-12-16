@@ -99,7 +99,7 @@ final class JournalReader
         try {
             return JournalLine::valid($number, ErasureRecord::fromJsonLine($line));
         } catch (InvalidErasureRecordException $exception) {
-            return JournalLine::invalid($number, $exception->getMessage());
+            return JournalLine::invalid($number, $exception->getMessage(), $line);
         }
     }
 

@@ -65,14 +65,14 @@ it('keeps pending requests however old they are', function () {
     expect($result->kept)->toBe(1)->and($result->expired)->toBe(0);
 })->group('INV-080', 'INV-087');
 
-it('drops and reports invalid lines', function () {
+it('carries over and reports lines it does not understand', function () {
     $a = (new RandomRecords(5))->record()->withState(null, null, at('2026-01-01'), at('2026-01-01'));
     writeSource($this->path, [$a]);
     file_put_contents($this->path, "garbage\n", FILE_APPEND);
 
     $result = compactor()->compact($this->destination, expiredFor(), false);
 
-    expect($result->invalidLines)->toBe(1)->and(lineCount($this->path))->toBe(1);
+    expect($result->invalidLines)->toBe(1)->and(lineCount($this->path))->toBe(2)->and(file_get_contents($this->path))->toContain('garbage');
 });
 
 it('gives the same result whatever the bucket size', function () {

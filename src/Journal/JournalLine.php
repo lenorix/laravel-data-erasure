@@ -15,6 +15,7 @@ final readonly class JournalLine
         public int $number,
         public ?ErasureRecord $record,
         public ?string $error,
+        public ?string $raw = null,
     ) {}
 
     public static function valid(int $number, ErasureRecord $record): self
@@ -22,9 +23,9 @@ final readonly class JournalLine
         return new self($number, $record, null);
     }
 
-    public static function invalid(int $number, string $error): self
+    public static function invalid(int $number, string $error, ?string $raw = null): self
     {
-        return new self($number, null, $error);
+        return new self($number, null, $error, $raw);
     }
 
     public function isValid(): bool

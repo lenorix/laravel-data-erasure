@@ -75,7 +75,7 @@ it('is idempotent: cancelling again changes and journals nothing', function () {
 
 it('refuses to cancel an executed request and writes nothing', function () {
     $id = registerRequest();
-    ErasureRequest::query()->whereKey($id)->update(['executed_at' => now()]);
+    ErasureRequest::withinPackageOperation(fn () => ErasureRequest::query()->whereKey($id)->update(['executed_at' => now()]));
 
     expect(fn () => LaravelDataErasure::cancel($id))->toThrow(CannotCancelExecutedRequest::class)
         ->and($this->journalLines())->toHaveCount(1)

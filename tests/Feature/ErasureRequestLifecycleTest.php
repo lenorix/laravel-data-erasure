@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
 use Lenorix\LaravelDataErasure\Exceptions\CannotRestoreCancelledRequest;
+use Lenorix\LaravelDataErasure\Exceptions\ErasureException;
 use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
 use Lenorix\LaravelDataErasure\Exceptions\ImmutableFieldException;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
@@ -133,3 +134,20 @@ it('leaves package operation mode even when the callback throws', function () {
 
     expect(ErasureRequest::inPackageOperation())->toBeFalse();
 });
+
+it('blocks every mass update outside package operations, including expressions and JSON paths', function (array $values) {
+    $values = array_map(fn ($v) => $v === 'RAW_NULL' ? DB::raw('NULL') : $v, $values);
+    $request = ErasureRequest::factory()->cancelled()->create(['payload' => ['key' => 'id']]);
+
+    ErasureRequest::withTrashed()->whereKey($request->id)->update($values);
+})->with([
+    'raw null' => [['deleted_at' => 'RAW_NULL']],
+    'json path' => [['payload->key' => 'x']],
+    'executed' => [['executed_at' => '2026-01-01 00:00:00']],
+    'cancel' => [['deleted_at' => '2026-01-01 00:00:00']],
+])->throws(ErasureException::class)->group('INV-050', 'INV-051');
+
+it('blocks upsert and increment', function () {
+    expect(fn () => ErasureRequest::query()->increment('id'))->toThrow(ForbiddenOperationException::class)
+        ->and(fn () => ErasureRequest::query()->upsert([], ['id']))->toThrow(ForbiddenOperationException::class);
+})->group('INV-050');
