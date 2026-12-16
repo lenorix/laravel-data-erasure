@@ -2,9 +2,9 @@
 
 namespace Lenorix\LaravelDataErasure;
 
+use Lenorix\LaravelDataErasure\Commands\LaravelDataErasureCommand;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
-use Lenorix\LaravelDataErasure\Commands\LaravelDataErasureCommand;
 
 class LaravelDataErasureServiceProvider extends PackageServiceProvider
 {
