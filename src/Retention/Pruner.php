@@ -1,0 +1,119 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lenorix\LaravelDataErasure\Retention;
+
+use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Eloquent\Builder;
+use Lenorix\LaravelDataErasure\ErasureConfig;
+use Lenorix\LaravelDataErasure\ErasureRecord;
+use Lenorix\LaravelDataErasure\Events\ErasurePruned;
+use Lenorix\LaravelDataErasure\Journal\Compactor;
+use Lenorix\LaravelDataErasure\Journal\Journal;
+use Lenorix\LaravelDataErasure\Models\Casts\UtcDateTime;
+use Lenorix\LaravelDataErasure\Models\ErasureRequest;
+use Throwable;
+
+/**
+ * Physically removes requests whose retention expired, from the journals and
+ * from the database. This is not cancellation: a cancelled request is kept
+ * (that is what stops an old journal from reactivating it) until it expires.
+ *
+ * Order: journals are compacted first and the database rows are removed only if
+ * every journal was compacted, so a failure never leaves the work half done in a
+ * way that loses information. The database removal rechecks eligibility, so a
+ * request that gained a newer executed_at in the meantime is not removed.
+ */
+final readonly class Pruner
+{
+    public function __construct(
+        private RetentionPolicy $policy,
+        private Journal $journal,
+        private Compactor $compactor,
+        private ErasureConfig $config,
+        private Dispatcher $events,
+    ) {}
+
+    public function prune(bool $dryRun = false, ?CarbonImmutable $now = null): PruneResult
+    {
+        $result = new PruneResult;
+        $result->dryRun = $dryRun;
+        $cutoff = $this->policy->cutoff($now);
+
+        if ($cutoff === null) {
+            return $result;
+        }
+
+        $result->eligible = $this->eligible($cutoff)->count();
+
+        if ($dryRun) {
+            return $result;
+        }
+
+        $expired = function (ErasureRecord $folded) use ($now): bool {
+            if ($this->policy->isExpired($folded, $now)) {
+                return true;
+            }
+
+            // The database may know more than this journal: honour its verdict.
+            $row = ErasureRequest::withTrashed()->find($folded->id);
+
+            return $row !== null && $this->policy->isExpired(ErasureRecord::fromModel($row), $now);
+        };
+
+        foreach ($this->journal->destinations() as $destination) {
+            try {
+                $compacted = $this->compactor->compact($destination, $expired, $this->config->fsync());
+                $result->journalRemoved += $compacted->expired;
+                $result->journalsCompacted++;
+            } catch (Throwable $exception) {
+                $result->errors[] = "Journal [{$destination->path}] was not compacted: {$exception->getMessage()}";
+            }
+        }
+
+        if ($result->hasErrors()) {
+            $result->errors[] = 'Nothing was removed from the database because a journal could not be compacted.';
+
+            return $result;
+        }
+
+        $result->deleted = $this->deleteFromDatabase($cutoff);
+
+        $this->events->dispatch(new ErasurePruned($result->deleted));
+
+        return $result;
+    }
+
+    /**
+     * @return Builder<ErasureRequest>
+     */
+    private function eligible(CarbonImmutable $cutoff): Builder
+    {
+        $limit = $cutoff->utc()->format(UtcDateTime::STORAGE_FORMAT);
+
+        return ErasureRequest::withTrashed()->where(function (Builder $query) use ($limit): void {
+            $query->where(function (Builder $cancelled) use ($limit): void {
+                $cancelled->whereNotNull('deleted_at')->where('deleted_at', '<=', $limit);
+            })->orWhere(function (Builder $executed) use ($limit): void {
+                $executed->whereNull('deleted_at')->whereNotNull('executed_at')->where('executed_at', '<=', $limit);
+            });
+        });
+    }
+
+    private function deleteFromDatabase(CarbonImmutable $cutoff): int
+    {
+        $deleted = 0;
+
+        $ids = $this->eligible($cutoff)->pluck('id');
+
+        foreach ($ids->chunk(500) as $chunk) {
+            $deleted += ErasureRequest::withinPackageOperation(
+                fn (): int => (int) $this->eligible($cutoff)->whereIn('id', $chunk->all())->forceDelete(),
+            );
+        }
+
+        return $deleted;
+    }
+}

@@ -7,18 +7,21 @@ namespace Lenorix\LaravelDataErasure;
 use Lenorix\LaravelDataErasure\Commands\ExportCommand;
 use Lenorix\LaravelDataErasure\Commands\ImportCommand;
 use Lenorix\LaravelDataErasure\Commands\ProcessCommand;
+use Lenorix\LaravelDataErasure\Commands\PruneCommand;
 use Lenorix\LaravelDataErasure\Commands\ReplayCommand;
 use Lenorix\LaravelDataErasure\Execution\Executor;
 use Lenorix\LaravelDataErasure\Execution\Strategies\CustomStrategy;
 use Lenorix\LaravelDataErasure\Execution\Strategies\DeleteStrategy;
 use Lenorix\LaravelDataErasure\Execution\Strategies\RedactStrategy;
 use Lenorix\LaravelDataErasure\Execution\StrategyResolver;
+use Lenorix\LaravelDataErasure\Journal\Compactor;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Recovery\Exporter;
 use Lenorix\LaravelDataErasure\Recovery\Importer;
 use Lenorix\LaravelDataErasure\Recovery\Reconciler;
 use Lenorix\LaravelDataErasure\Registration\Canceller;
 use Lenorix\LaravelDataErasure\Registration\Registrar;
+use Lenorix\LaravelDataErasure\Retention\Pruner;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -30,7 +33,7 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $package
             ->name('laravel-data-erasure')
             ->hasConfigFile()
-            ->hasCommands([ProcessCommand::class, ReplayCommand::class, ImportCommand::class, ExportCommand::class])
+            ->hasCommands([ProcessCommand::class, ReplayCommand::class, ImportCommand::class, ExportCommand::class, PruneCommand::class])
             ->hasMigration('create_erasure_requests_table');
     }
 
@@ -48,6 +51,8 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
             'redact' => RedactStrategy::class,
         ]));
         $this->app->bind(Exporter::class);
+        $this->app->bind(Compactor::class, fn ($app) => new Compactor($app->make(Reconciler::class)));
+        $this->app->bind(Pruner::class);
         $this->app->singleton(Reconciler::class);
         $this->app->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache')));
         $this->app->singleton(LaravelDataErasure::class);
