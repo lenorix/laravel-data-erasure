@@ -80,12 +80,40 @@ final class JournalFile
      */
     public function withLock(Closure $callback): mixed
     {
+        return $this->holding($this->lockPath(), $callback);
+    }
+
+    /**
+     * Runs a callback holding the compaction lock: only one compaction of this
+     * journal at a time. Appends are not blocked by it; they only wait for the
+     * append lock (withLock), which a compaction takes for a moment at the end.
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     *
+     * @throws JournalException
+     */
+    public function withCompactionLock(Closure $callback): mixed
+    {
+        return $this->holding($this->path.'.compact.lock', $callback);
+    }
+
+    /**
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     */
+    private function holding(string $lockPath, Closure $callback): mixed
+    {
         $this->ensureDirectory();
 
-        $lock = @fopen($this->lockPath(), 'c');
+        $lock = @fopen($lockPath, 'c');
 
         if ($lock === false) {
-            throw new JournalException("Cannot open the lock file [{$this->lockPath()}].");
+            throw new JournalException("Cannot open the lock file [{$lockPath}].");
         }
 
         try {

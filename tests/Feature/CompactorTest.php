@@ -169,3 +169,63 @@ it('does not lose lines appended by other processes while it compacts', function
 
     expect(count(readAll($this->path)))->toBe($workers * $perWorker)->and($rounds)->toBeGreaterThan(0);
 })->group('INV-090');
+
+it('does not block appends while it reads, and keeps what is appended meanwhile', function () {
+    $gen = new RandomRecords(90);
+    $old = withState($gen->record(), null, null, '2020-01-01', '2020-01-01');
+    $late = withState($gen->record(), null, null, '2026-01-01', '2026-01-01');
+    writeSource($this->path, [$old]);
+    $appended = false;
+
+    $isExpired = function (ErasureRecord $record) use (&$appended, $late): bool {
+        if (! $appended) {
+            $appended = true;
+            // Would deadlock if compaction held the append lock while it reads.
+            $this->destination->file->append($late->toJsonLine());
+        }
+
+        return false;
+    };
+
+    $result = compactor()->compact($this->destination, $isExpired, false);
+
+    expect(readAll($this->path))->toHaveKeys([$old->id, $late->id])
+        ->and($result->kept)->toBe(1);
+})->group('INV-089');
+
+it('copies in a catch-up pass, before locking, what is appended during the read', function () {
+    $gen = new RandomRecords(91);
+    writeSource($this->path, [withState($gen->record(), null, null, '2026-01-01', '2026-01-01')]);
+    $extra = array_map(fn () => withState($gen->record(), null, null, '2026-01-01', '2026-01-01'), range(1, 6));
+    $done = false;
+
+    $isExpired = function () use (&$done, $extra): bool {
+        if (! $done) {
+            $done = true;
+
+            foreach ($extra as $record) {
+                $this->destination->file->append($record->toJsonLine());
+            }
+        }
+
+        return false;
+    };
+
+    // A 1-byte locked tail forces the unlocked catch-up pass instead of the final copy.
+    (new Compactor(new Reconciler, 33_554_432, 1))->compact($this->destination, $isExpired, false);
+
+    expect(count(readAll($this->path)))->toBe(7)->and(lineCount($this->path))->toBe(7);
+})->group('INV-089');
+
+it('lets only one compaction run at a time without blocking appends', function () {
+    $this->destination->file->withCompactionLock(function () {
+        $other = fopen($this->path.'.compact.lock', 'c');
+
+        expect(flock($other, LOCK_EX | LOCK_NB))->toBeFalse();
+        fclose($other);
+
+        $this->destination->file->append(withState((new RandomRecords(92))->record(), null, null, '2026-01-01', '2026-01-01')->toJsonLine());
+    });
+
+    expect(lineCount($this->path))->toBe(1);
+})->group('INV-089');

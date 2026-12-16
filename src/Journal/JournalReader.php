@@ -44,12 +44,57 @@ final class JournalReader
     }
 
     /**
+     * Offset just after the last line break: the part of the file made of
+     * complete lines. A writer in the middle of an append is never included.
+     */
+    public function completeSize(): int
+    {
+        $size = $this->snapshotSize();
+
+        if ($size === 0) {
+            return 0;
+        }
+
+        $handle = @fopen($this->path, 'rb');
+
+        if ($handle === false) {
+            throw new JournalException("Cannot open the journal [{$this->path}] for reading.");
+        }
+
+        try {
+            $end = $size;
+
+            while ($end > 0) {
+                $start = max(0, $end - 65536);
+
+                if (fseek($handle, $start) !== 0) {
+                    throw new JournalException("Cannot read the journal [{$this->path}].");
+                }
+
+                $chunk = (string) fread($handle, max(1, $end - $start));
+                $found = strrpos($chunk, "\n");
+
+                if ($found !== false) {
+                    return $start + $found + 1;
+                }
+
+                $end = $start;
+            }
+
+            return 0;
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    /**
      * @param  int|null  $untilByte  Stop after the line that crosses this offset.
+     * @param  int  $fromByte  Start at this offset, which must be the start of a line.
      * @return Generator<int, JournalLine>
      *
      * @throws JournalException
      */
-    public function lines(?int $untilByte = null): Generator
+    public function lines(?int $untilByte = null, int $fromByte = 0): Generator
     {
         if (! $this->exists()) {
             return;
@@ -63,7 +108,11 @@ final class JournalReader
 
         try {
             $number = 0;
-            $position = 0;
+            $position = $fromByte;
+
+            if ($fromByte > 0 && fseek($handle, $fromByte) !== 0) {
+                throw new JournalException("Cannot read the journal [{$this->path}].");
+            }
 
             while (! feof($handle) && ($untilByte === null || $position < $untilByte)) {
                 [$raw, $bytes, $oversized] = $this->readLine($handle);

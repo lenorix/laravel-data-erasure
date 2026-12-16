@@ -13,19 +13,26 @@ use Throwable;
 /**
  * Rewrites a journal keeping one folded line per non-expired request.
  *
- * It is the one controlled exception to the append-only behaviour. It holds the
- * journal lock for the whole operation, so concurrent appends wait and then
- * land in the new file. The new file is written next to the original, checked,
- * and only then renamed over it: on any failure the original is untouched.
+ * It is the one controlled exception to the append-only behaviour. The new file
+ * is written next to the original, checked, and only then renamed over it: on
+ * any failure the original is untouched. Appends wait only for the final swap.
  */
 final readonly class Compactor
 {
+    private const CATCH_UP_PASSES = 8;
+
     public function __construct(
         private Reconciler $reconciler,
         private int $bucketBytes = 33_554_432,
+        private int $lockedTailBytes = 1_048_576,
     ) {}
 
     /**
+     * Compaction reads the journal without blocking appends: it folds what exists,
+     * then keeps copying what was appended meanwhile until little is left, and only
+     * then takes the append lock to copy the last bytes and swap the file. Appends
+     * only ever add at the end, so the offsets already read stay valid.
+     *
      * @param  Closure(ErasureRecord): bool  $isExpired  Decides from the folded request whether to forget it.
      * @param  (Closure(string): void)|null  $beforeSwap  Called with the temporary path just before the rename (tests).
      *
@@ -33,26 +40,63 @@ final readonly class Compactor
      */
     public function compact(JournalDestination $destination, Closure $isExpired, bool $fsync = true, ?Closure $beforeSwap = null): CompactionResult
     {
-        return $destination->file->withLock(function () use ($destination, $isExpired, $fsync, $beforeSwap): CompactionResult {
+        return $destination->file->withCompactionLock(function () use ($destination, $isExpired, $fsync, $beforeSwap): CompactionResult {
             if (! $destination->reader->exists()) {
                 return new CompactionResult($destination->path, 0, 0, 0);
             }
 
             $temporary = $destination->path.'.compact.'.bin2hex(random_bytes(4)).'.tmp';
+            $handle = @fopen($temporary, 'wb');
+
+            if ($handle === false) {
+                throw new JournalException("Cannot write the compacted journal [{$temporary}].");
+            }
 
             try {
-                $result = $this->writeCompacted($destination, $temporary, $isExpired, $fsync);
+                $tail = ['valid' => 0, 'invalid' => 0];
+                $fold = $this->fold($destination, $handle, $isExpired);
+                $position = $fold['position'];
 
-                if ($beforeSwap !== null) {
-                    $beforeSwap($temporary);
+                for ($pass = 0; $pass < self::CATCH_UP_PASSES; $pass++) {
+                    $end = $destination->reader->completeSize();
+
+                    if ($end - $position <= $this->lockedTailBytes) {
+                        break;
+                    }
+
+                    $this->copyTail($destination, $handle, $position, $end, $tail);
+                    $position = $end;
                 }
 
-                if (! @rename($temporary, $destination->path)) {
-                    throw new JournalException("Cannot replace the journal [{$destination->path}].");
-                }
+                $this->flush($handle, $fsync);
 
-                return $result;
+                $destination->file->withLock(function () use ($destination, $handle, $position, &$tail, $fsync, $beforeSwap, $temporary, $fold): void {
+                    $end = $destination->reader->snapshotSize();
+
+                    if ($end > $position) {
+                        $this->copyTail($destination, $handle, $position, $end, $tail);
+                    }
+
+                    $this->flush($handle, $fsync);
+                    fclose($handle);
+
+                    $this->validate($temporary, $fold['kept'] + $tail['valid'], $fold['invalid'] + $tail['invalid']);
+
+                    if ($beforeSwap !== null) {
+                        $beforeSwap($temporary);
+                    }
+
+                    if (! @rename($temporary, $destination->path)) {
+                        throw new JournalException("Cannot replace the journal [{$destination->path}].");
+                    }
+                });
+
+                return new CompactionResult($destination->path, $fold['kept'], $fold['expired'], $fold['invalid']);
             } catch (Throwable $exception) {
+                if (is_resource($handle)) {
+                    fclose($handle);
+                }
+
                 @unlink($temporary);
 
                 throw $exception instanceof JournalException ? $exception : new JournalException($exception->getMessage(), 0, $exception);
@@ -60,89 +104,112 @@ final readonly class Compactor
         });
     }
 
-    private function writeCompacted(JournalDestination $destination, string $temporary, Closure $isExpired, bool $fsync): CompactionResult
+    /**
+     * @param  resource  $handle
+     */
+    private function flush($handle, bool $fsync): void
     {
-        $size = $destination->reader->snapshotSize();
-        $buckets = max(1, (int) ceil($size / max(1, $this->bucketBytes)));
-
-        $handle = @fopen($temporary, 'wb');
-
-        if ($handle === false) {
-            throw new JournalException("Cannot write the compacted journal [{$temporary}].");
+        if (! fflush($handle) || ($fsync && ! fsync($handle))) {
+            throw new JournalException('Cannot flush the compacted journal.');
         }
+    }
+
+    /**
+     * Copies the lines between two offsets (both on a line start) as they are.
+     *
+     * @param  resource  $handle
+     * @param  array{valid: int, invalid: int}  $counts
+     */
+    private function copyTail(JournalDestination $destination, $handle, int $from, int $to, array &$counts): void
+    {
+        foreach ($destination->reader->lines($to, $from) as $line) {
+            if ($line->record !== null) {
+                $text = $line->record->toJsonLine();
+                $counts['valid']++;
+            } elseif ($line->raw !== null) {
+                $text = $line->raw;
+                $counts['invalid']++;
+            } else {
+                throw new JournalException('A line appended while compacting cannot be carried over: resolve it before compacting.');
+            }
+
+            if (fwrite($handle, $text."\n") === false) {
+                throw new JournalException('Cannot write the compacted journal.');
+            }
+        }
+    }
+
+    /**
+     * @param  resource  $handle
+     * @return array{kept: int, expired: int, invalid: int, position: int}
+     */
+    private function fold(JournalDestination $destination, $handle, Closure $isExpired): array
+    {
+        $size = $destination->reader->completeSize();
+        $buckets = max(1, (int) ceil($size / max(1, $this->bucketBytes)));
 
         $kept = 0;
         $expired = 0;
         $invalid = 0;
 
-        try {
-            for ($bucket = 0; $bucket < $buckets; $bucket++) {
-                $fold = [];
+        for ($bucket = 0; $bucket < $buckets; $bucket++) {
+            $fold = [];
 
-                foreach ($destination->reader->lines($size) as $line) {
-                    if ($line->record === null) {
-                        if ($bucket === 0) {
-                            if ($line->raw === null) {
-                                throw new JournalException("Line {$line->number} of the journal cannot be carried over: resolve it before compacting.");
-                            }
-
-                            // Not understood by this version (corrupt or newer format): never discard it.
-                            if (fwrite($handle, $line->raw."\n") === false) {
-                                throw new JournalException('Cannot write the compacted journal.');
-                            }
-
-                            $invalid++;
+            foreach ($destination->reader->lines($size) as $line) {
+                if ($line->record === null) {
+                    if ($bucket === 0) {
+                        if ($line->raw === null) {
+                            throw new JournalException("Line {$line->number} of the journal cannot be carried over: resolve it before compacting.");
                         }
 
-                        continue;
+                        // Not understood by this version (corrupt or newer format): never discard it.
+                        if (fwrite($handle, $line->raw."\n") === false) {
+                            throw new JournalException('Cannot write the compacted journal.');
+                        }
+
+                        $invalid++;
                     }
 
-                    $record = $line->record;
-
-                    if (crc32($record->id) % $buckets !== $bucket) {
-                        continue;
-                    }
-
-                    if (! isset($fold[$record->id])) {
-                        $fold[$record->id] = $record;
-
-                        continue;
-                    }
-
-                    $merge = $this->reconciler->merge($fold[$record->id], $record);
-
-                    if ($merge->record === null) {
-                        throw new JournalException("The journal has an identity conflict for request {$record->id}: resolve it before compacting.");
-                    }
-
-                    $fold[$record->id] = $merge->record;
+                    continue;
                 }
 
-                foreach ($fold as $record) {
-                    if ($isExpired($record)) {
-                        $expired++;
+                $record = $line->record;
 
-                        continue;
-                    }
-
-                    if (fwrite($handle, $record->toJsonLine()."\n") === false) {
-                        throw new JournalException('Cannot write the compacted journal.');
-                    }
-
-                    $kept++;
+                if (crc32($record->id) % $buckets !== $bucket) {
+                    continue;
                 }
+
+                if (! isset($fold[$record->id])) {
+                    $fold[$record->id] = $record;
+
+                    continue;
+                }
+
+                $merge = $this->reconciler->merge($fold[$record->id], $record);
+
+                if ($merge->record === null) {
+                    throw new JournalException("The journal has an identity conflict for request {$record->id}: resolve it before compacting.");
+                }
+
+                $fold[$record->id] = $merge->record;
             }
 
-            if (! fflush($handle) || ($fsync && ! fsync($handle))) {
-                throw new JournalException('Cannot flush the compacted journal.');
+            foreach ($fold as $record) {
+                if ($isExpired($record)) {
+                    $expired++;
+
+                    continue;
+                }
+
+                if (fwrite($handle, $record->toJsonLine()."\n") === false) {
+                    throw new JournalException('Cannot write the compacted journal.');
+                }
+
+                $kept++;
             }
-        } finally {
-            fclose($handle);
         }
 
-        $this->validate($temporary, $kept, $invalid);
-
-        return new CompactionResult($destination->path, $kept, $expired, $invalid);
+        return ['kept' => $kept, 'expired' => $expired, 'invalid' => $invalid, 'position' => $size];
     }
 
     private function validate(string $temporary, int $expected, int $expectedInvalid): void
