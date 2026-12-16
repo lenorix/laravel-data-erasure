@@ -8,7 +8,7 @@ Records data-erasure requests, keeps them in two independent places, and **reapp
 
 It helps you comply with erasure obligations (GDPR, LGPD, CCPA/CPRA, PIPL, APPI, PDPA…), but it is deliberately neutral: it imposes no legal requirement and gives no legal advice.
 
-**Requirements:** PHP 8.4+ and Laravel 11, 12 or 13.
+**Requirements:** PHP 8.4+ and Laravel 12 or 13.
 
 ## The problem
 
