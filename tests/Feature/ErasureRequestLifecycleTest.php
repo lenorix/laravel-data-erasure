@@ -190,3 +190,11 @@ it('blocks updateOrInsert', function () {
 
     expect(fn () => ErasureRequest::query()->updateOrInsert(['id' => $request->id], ['container' => 'hacked']))->toThrow(ForbiddenOperationException::class);
 })->group('INV-050');
+
+it('blocks touch on the builder', function () {
+    $request = ErasureRequest::factory()->create();
+
+    expect(fn () => ErasureRequest::query()->whereKey($request->id)->touch('deleted_at'))->toThrow(ForbiddenOperationException::class)
+        ->and(fn () => ErasureRequest::query()->whereKey($request->id)->touch('executed_at'))->toThrow(ForbiddenOperationException::class)
+        ->and($request->fresh()->deleted_at)->toBeNull();
+})->group('INV-050', 'INV-020');

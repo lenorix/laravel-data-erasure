@@ -110,6 +110,18 @@ final class ErasureRequestBuilder extends Builder
         throw ForbiddenOperationException::make('updateOrInsert', 'Requests are written by the package only.');
     }
 
+    /**
+     * @param  string|null  $column
+     */
+    public function touch($column = null)
+    {
+        if (ErasureRequest::inPackageOperation()) {
+            return parent::touch($column);
+        }
+
+        throw ForbiddenOperationException::make('Touch', 'Requests have no touch semantics.');
+    }
+
     public function incrementEach(array $columns, array $extra = [])
     {
         throw ForbiddenOperationException::make('Increment', 'Requests have no counters.');
