@@ -1,0 +1,92 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lenorix\LaravelDataErasure\Registration;
+
+use Illuminate\Contracts\Events\Dispatcher;
+use Lenorix\LaravelDataErasure\ErasureRecord;
+use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
+use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
+use Lenorix\LaravelDataErasure\Events\ErasureRegistered;
+use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
+use Lenorix\LaravelDataErasure\Journal\Journal;
+use Lenorix\LaravelDataErasure\Models\ErasureRequest;
+use Throwable;
+
+/**
+ * Persists a new request: journal first, then database, best effort.
+ *
+ * There is no transaction shared by both. One side failing never discards the
+ * other; only when both fail is an exception thrown.
+ */
+final readonly class Registrar
+{
+    public function __construct(private Journal $journal, private Dispatcher $events) {}
+
+    /**
+     * @throws PersistenceFailedException when neither the journal nor the database hold the request.
+     */
+    public function register(ErasureRecord $record): PersistenceResult
+    {
+        $result = $this->persist($record);
+
+        if (! $result->lost()) {
+            $this->events->dispatch(new ErasureRegistered($record, $result));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Writes a record again keeping its ULID: the way to retry a degraded
+     * registration. Safe to call repeatedly.
+     *
+     * @throws PersistenceFailedException
+     */
+    public function persist(ErasureRecord $record): PersistenceResult
+    {
+        $append = $this->journal->append($record);
+
+        $databaseError = null;
+
+        try {
+            $this->storeInDatabase($record);
+        } catch (Throwable $exception) {
+            $databaseError = $exception;
+        }
+
+        $result = new PersistenceResult(
+            $record,
+            $append->enabled,
+            $append->destinations,
+            $append->failures,
+            $databaseError,
+        );
+
+        foreach ($append->failures as $destination => $message) {
+            $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+        }
+
+        if ($databaseError !== null || $result->lost()) {
+            $this->events->dispatch(new ErasurePersistenceFailed($record, $result));
+        }
+
+        if ($result->lost()) {
+            throw new PersistenceFailedException($result);
+        }
+
+        return $result;
+    }
+
+    private function storeInDatabase(ErasureRecord $record): void
+    {
+        $existing = ErasureRequest::withTrashed()->find($record->id);
+
+        if ($existing !== null) {
+            return;
+        }
+
+        ErasureRequest::query()->forceCreate($record->toModelAttributes());
+    }
+}

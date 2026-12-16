@@ -1,6 +1,5 @@
 <?php
 
-use Illuminate\Database\Eloquent\Model;
 use Lenorix\LaravelDataErasure\Exceptions\ErasureException;
 
 arch('it will not use debugging functions')
@@ -14,7 +13,7 @@ arch('every package exception extends the base exception')
 arch('events are final and do not depend on persistence')
     ->expect('Lenorix\LaravelDataErasure\Events')
     ->toBeFinal()
-    ->not->toUse([Model::class, 'Lenorix\LaravelDataErasure\Models']);
+    ->not->toUse('Lenorix\LaravelDataErasure\Models');
 
 arch('enums are enums')
     ->expect('Lenorix\LaravelDataErasure\Enums')

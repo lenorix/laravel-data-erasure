@@ -11,6 +11,8 @@ function erasureConfig(): ErasureConfig
 }
 
 it('has the defaults of the specification', function () {
+    config()->set('data-erasure.journal', (require __DIR__.'/../../config/data-erasure.php')['journal']);
+
     expect(erasureConfig()->connectionName())->toBeNull()
         ->and(erasureConfig()->tableName())->toBe('erasure_requests')
         ->and(erasureConfig()->journalEnabled())->toBeTrue()

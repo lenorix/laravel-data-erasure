@@ -1,5 +1,73 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Lenorix\LaravelDataErasure;
 
-class LaravelDataErasure {}
+use Illuminate\Contracts\Config\Repository;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
+use Lenorix\LaravelDataErasure\Registration\ErasureBuilder;
+use Lenorix\LaravelDataErasure\Registration\PersistenceResult;
+use Lenorix\LaravelDataErasure\Registration\Registrar;
+
+/**
+ * Entry point of the package, exposed through the LaravelDataErasure facade.
+ */
+final class LaravelDataErasure
+{
+    public function __construct(private readonly Registrar $registrar, private readonly Repository $config) {}
+
+    /**
+     * Targets an Eloquent model instance: connection, table, key and morph alias
+     * are taken from it.
+     */
+    public function model(Model $model): ErasureBuilder
+    {
+        $key = $model->getKey();
+
+        if (! is_string($key) && ! is_int($key)) {
+            throw InvalidErasureRecordException::because('The model has no key: save it before requesting its erasure.');
+        }
+
+        $builder = new ErasureBuilder(
+            $this->registrar,
+            $this->config,
+            $model->getTable(),
+            (string) Relation::getMorphAlias($model::class),
+            $model->getKeyName(),
+        );
+
+        $connection = $model->getConnectionName();
+
+        if ($connection !== null) {
+            $builder->connection($connection);
+        }
+
+        return $builder->whereKey($key);
+    }
+
+    public function table(string $table): ErasureBuilder
+    {
+        return $this->container($table);
+    }
+
+    public function collection(string $collection): ErasureBuilder
+    {
+        return $this->container($collection);
+    }
+
+    public function container(string $container): ErasureBuilder
+    {
+        return new ErasureBuilder($this->registrar, $this->config, $container);
+    }
+
+    /**
+     * Retries the persistence of a record keeping its ULID.
+     */
+    public function persist(ErasureRecord $record): PersistenceResult
+    {
+        return $this->registrar->persist($record);
+    }
+}
