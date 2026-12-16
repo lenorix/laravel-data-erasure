@@ -26,6 +26,14 @@ final readonly class PersistenceResult
         public ?Throwable $databaseError,
     ) {}
 
+    /**
+     * Nothing had to be written: the request was already in the requested state.
+     */
+    public static function unchanged(ErasureRecord $record): self
+    {
+        return new self($record, false, 0, [], null);
+    }
+
     public function databasePersisted(): bool
     {
         return $this->databaseError === null;

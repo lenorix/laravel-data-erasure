@@ -12,11 +12,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Lenorix\LaravelDataErasure\Database\Factories\ErasureRequestFactory;
 use Lenorix\LaravelDataErasure\Enums\ErasureStrategy;
 use Lenorix\LaravelDataErasure\ErasureConfig;
-use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
 use Lenorix\LaravelDataErasure\Exceptions\CannotRestoreCancelledRequest;
 use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
 use Lenorix\LaravelDataErasure\Exceptions\ImmutableFieldException;
 use Lenorix\LaravelDataErasure\Models\Casts\UtcDateTime;
+use Lenorix\LaravelDataErasure\Registration\Canceller;
 
 /**
  * An erasure request: which record must be erased, how and from when.
@@ -121,15 +121,12 @@ class ErasureRequest extends Model
             return false;
         }
 
-        if ($this->trashed()) {
-            return true;
-        }
+        $result = app(Canceller::class)->cancel($this->id);
 
-        if ($this->executed_at !== null) {
-            throw CannotCancelExecutedRequest::forRequest($this->id);
-        }
-
-        $this->cancelAt(CarbonImmutable::now('UTC'));
+        $this->forceFill([
+            'deleted_at' => $result->record->deletedAt,
+            'updated_at' => $result->record->updatedAt,
+        ])->syncOriginal();
 
         return true;
     }

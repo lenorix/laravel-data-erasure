@@ -8,6 +8,7 @@ use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
+use Lenorix\LaravelDataErasure\Registration\Canceller;
 use Lenorix\LaravelDataErasure\Registration\ErasureBuilder;
 use Lenorix\LaravelDataErasure\Registration\PersistenceResult;
 use Lenorix\LaravelDataErasure\Registration\Registrar;
@@ -17,7 +18,11 @@ use Lenorix\LaravelDataErasure\Registration\Registrar;
  */
 final class LaravelDataErasure
 {
-    public function __construct(private readonly Registrar $registrar, private readonly Repository $config) {}
+    public function __construct(
+        private readonly Registrar $registrar,
+        private readonly Canceller $canceller,
+        private readonly Repository $config,
+    ) {}
 
     /**
      * Targets an Eloquent model instance: connection, table, key and morph alias
@@ -61,6 +66,15 @@ final class LaravelDataErasure
     public function container(string $container): ErasureBuilder
     {
         return new ErasureBuilder($this->registrar, $this->config, $container);
+    }
+
+    /**
+     * Cancels a pending request. Cancelling twice is harmless; an executed
+     * request cannot be cancelled.
+     */
+    public function cancel(string $requestId): PersistenceResult
+    {
+        return $this->canceller->cancel($requestId);
     }
 
     /**
