@@ -15,4 +15,9 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
             ->name('laravel-data-erasure')
             ->hasConfigFile();
     }
+
+    public function packageRegistered(): void
+    {
+        $this->app->singleton(ErasureConfig::class);
+    }
 }
