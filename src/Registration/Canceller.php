@@ -6,11 +6,15 @@ namespace Lenorix\LaravelDataErasure\Registration;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Events\Dispatcher;
+use Lenorix\LaravelDataErasure\ErasureConfig;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureCancelled;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
+use Lenorix\LaravelDataErasure\Exceptions\BatchNotFoundException;
+use Lenorix\LaravelDataErasure\Exceptions\CannotCancelBatchException;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
+use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
 use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
 use Lenorix\LaravelDataErasure\Exceptions\RequestNotFoundException;
 use Lenorix\LaravelDataErasure\Journal\Journal;
@@ -30,6 +34,7 @@ final readonly class Canceller
         private Journal $journal,
         private Dispatcher $events,
         private RequestLock $lock,
+        private ErasureConfig $config,
     ) {}
 
     /**
@@ -51,6 +56,10 @@ final readonly class Canceller
                     throw RequestNotFoundException::forId($id);
                 }
 
+                if ($request->group_id !== null) {
+                    throw ForbiddenOperationException::make('Cancelling one request of a batch', 'Cancel the whole batch with LaravelDataErasure::batch($id)->cancel().');
+                }
+
                 $current = ErasureRecord::fromModel($request);
 
                 if ($current->isCancelled() && ! $current->isExecuted()) {
@@ -64,6 +73,114 @@ final readonly class Canceller
                 return $this->apply($request, $current);
             });
         });
+    }
+
+    /**
+     * Cancels every request of a batch together, or none of them.
+     *
+     * Allowed only while no request was executed and until the safety margin
+     * before the effective date, which leaves the executor no chance to start
+     * a request while the batch is being cancelled. A batch that was left half
+     * cancelled by a crash is completed whatever the margin.
+     *
+     * @throws BatchNotFoundException
+     * @throws CannotCancelBatchException
+     * @throws PersistenceFailedException
+     */
+    public function cancelBatch(string $groupId): BatchResult
+    {
+        $groupId = strtolower($groupId);
+
+        $connection = (new ErasureRequest)->getConnection();
+
+        return $connection->transaction(function () use ($groupId): BatchResult {
+            $rows = ErasureRequest::withTrashed()->where('group_id', $groupId)->orderBy('id')->lockForUpdate()->get();
+
+            if ($rows->isEmpty()) {
+                throw BatchNotFoundException::forId($groupId);
+            }
+
+            $records = $rows->map(fn (ErasureRequest $row): ErasureRecord => ErasureRecord::fromModel($row))->all();
+
+            foreach ($records as $record) {
+                if ($record->isExecuted()) {
+                    throw CannotCancelBatchException::executed($groupId);
+                }
+            }
+
+            $pending = $rows->filter(fn (ErasureRequest $row): bool => $row->deleted_at === null);
+
+            if ($pending->isEmpty()) {
+                return new BatchResult($groupId, array_values(array_map(PersistenceResult::unchanged(...), $records)));
+            }
+
+            $now = CarbonImmutable::now('UTC')->setMicrosecond(0);
+
+            if ($pending->count() === $rows->count()) {
+                $first = $records[0]->effectiveAt;
+
+                foreach ($records as $record) {
+                    $first = $record->effectiveAt->lessThan($first) ? $record->effectiveAt : $first;
+                }
+
+                $deadline = $first->subSeconds($this->config->batchCancelMarginSeconds());
+
+                if ($now->greaterThan($deadline)) {
+                    throw CannotCancelBatchException::tooLate($groupId, $deadline);
+                }
+            }
+
+            return $this->applyBatch($groupId, array_values($pending->all()), $now);
+        });
+    }
+
+    /**
+     * @param  list<ErasureRequest>  $rows
+     */
+    private function applyBatch(string $groupId, array $rows, CarbonImmutable $now): BatchResult
+    {
+        $cancelled = array_map(
+            static fn (ErasureRequest $row): ErasureRecord => ErasureRecord::fromModel($row)->withState(null, $now, $row->created_at, $now),
+            $rows,
+        );
+
+        $append = $this->journal->appendMany($cancelled);
+
+        $results = [];
+
+        foreach ($rows as $index => $row) {
+            $databaseError = null;
+
+            try {
+                $row->cancelAt($now);
+            } catch (Throwable $exception) {
+                $databaseError = $exception;
+            }
+
+            $results[] = new PersistenceResult($cancelled[$index], $append->enabled, $append->destinations, $append->failures, $databaseError);
+        }
+
+        foreach ($append->failures as $destination => $message) {
+            $this->events->dispatch(new ErasureJournalFailed($cancelled[0], $destination, $message));
+        }
+
+        foreach ($results as $result) {
+            if ($result->databasePersisted() === false) {
+                $this->events->dispatch(new ErasurePersistenceFailed($result->record, $result));
+            }
+        }
+
+        foreach ($results as $result) {
+            if ($result->lost()) {
+                throw new PersistenceFailedException($result);
+            }
+        }
+
+        foreach ($results as $result) {
+            $this->events->dispatch(new ErasureCancelled($result->record, $result));
+        }
+
+        return new BatchResult($groupId, $results);
     }
 
     private function apply(ErasureRequest $request, ErasureRecord $current): PersistenceResult

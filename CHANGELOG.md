@@ -10,4 +10,5 @@ First version:
 - Registration API (`model`, `table`, `collection`, `container`) with `delete`, `redact` and `custom` strategies, best-effort persistence and cancellation.
 - Execution (`erasure:process`) and replay (`erasure:replay`) with a confirmation contract for custom listeners.
 - Import and export of JSONL with a commutative, associative and idempotent merge rule.
+- Batches (`LaravelDataErasure::batch()`): several operations as one erasure, with progress (`executed` of `total`), all-or-nothing cancellation and pruning as a unit.
 - Retention, journal compaction and `erasure:prune`.

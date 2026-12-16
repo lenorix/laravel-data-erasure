@@ -26,7 +26,7 @@ final readonly class ErasureRecord
 
     /** Fields that define the request and must match between representations. */
     public const IDENTITY_FIELDS = [
-        'id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload', 'effective_at',
+        'id', 'group_id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload', 'effective_at',
     ];
 
     private const IDENTIFIER = '/^[A-Za-z_][A-Za-z0-9_]{0,63}$/';
@@ -49,6 +49,7 @@ final readonly class ErasureRecord
         public CarbonImmutable $createdAt,
         public CarbonImmutable $updatedAt,
         public ?CarbonImmutable $deletedAt,
+        public ?string $groupId = null,
     ) {}
 
     /**
@@ -67,9 +68,14 @@ final readonly class ErasureRecord
         DateTimeInterface $createdAt,
         DateTimeInterface $updatedAt,
         ?DateTimeInterface $deletedAt,
+        ?string $groupId = null,
     ): self {
         if (! Str::isUlid($id)) {
             throw InvalidErasureRecordException::because("The id [{$id}] is not a valid ULID.");
+        }
+
+        if ($groupId !== null && ! Str::isUlid($groupId)) {
+            throw InvalidErasureRecordException::because("The group id [{$groupId}] is not a valid ULID.");
         }
 
         if (preg_match('/^[A-Za-z0-9_.\-]{1,100}$/', $connection) !== 1) {
@@ -103,6 +109,7 @@ final readonly class ErasureRecord
             createdAt: self::normalize($createdAt),
             updatedAt: self::normalize($updatedAt),
             deletedAt: $deletedAt === null ? null : self::normalize($deletedAt),
+            groupId: $groupId === null ? null : strtolower($groupId),
         );
     }
 
@@ -121,6 +128,7 @@ final readonly class ErasureRecord
             createdAt: $request->created_at,
             updatedAt: $request->updated_at,
             deletedAt: $request->deleted_at,
+            groupId: $request->group_id,
         );
     }
 
@@ -169,6 +177,7 @@ final readonly class ErasureRecord
             createdAt: self::date($data, 'created_at'),
             updatedAt: self::date($data, 'updated_at'),
             deletedAt: self::nullableDate($data, 'deleted_at'),
+            groupId: array_key_exists('group_id', $data) ? self::nullableString($data, 'group_id') : null,
         );
     }
 
@@ -195,6 +204,7 @@ final readonly class ErasureRecord
         return [
             'version' => self::VERSION,
             'id' => $this->id,
+            'group_id' => $this->groupId,
             'connection' => $this->connection,
             'container' => $this->container,
             'model' => $this->model,
@@ -226,6 +236,7 @@ final readonly class ErasureRecord
     {
         return [
             'id' => $this->id,
+            'group_id' => $this->groupId,
             'connection' => $this->connection,
             'container' => $this->container,
             'model' => $this->model,
@@ -259,6 +270,7 @@ final readonly class ErasureRecord
             createdAt: $createdAt,
             updatedAt: $updatedAt,
             deletedAt: $deletedAt,
+            groupId: $this->groupId,
         );
     }
 
@@ -311,6 +323,7 @@ final readonly class ErasureRecord
     {
         return match ($field) {
             'id' => $this->id,
+            'group_id' => 'g:'.($this->groupId ?? "\0"),
             'connection' => $this->connection,
             'container' => $this->container,
             'model' => 'm:'.($this->model ?? "\0"),

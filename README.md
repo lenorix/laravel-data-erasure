@@ -45,6 +45,9 @@ return [
         'path' => storage_path('erasure/erasure-log.jsonl'),  // local file of this machine
         'fsync' => true,
     ],
+    'batches' => [
+        'cancel_margin_seconds' => 5,    // a batch cannot be cancelled this close to its effective date
+    ],
     'retention' => [
         'years' => 20,                   // null disables automatic pruning
     ],
@@ -115,6 +118,29 @@ LaravelDataErasure::cancel($requestId);   // or $request->delete()
 ```
 
 A cancellation is final: there is no `restore()`. To erase again, register a new request.
+
+## Erasing across several tables: batches
+
+A real erasure request usually touches several tables: rows to delete, columns to blank, values to replace. `delete()` and `redact()` act on **one table and one column = value** (so `whereKey($userId, 'user_id')` can match many rows). To erase in several tables as **one** erasure, register a batch:
+
+```php
+$batch = LaravelDataErasure::batch()
+    ->effectiveAt(now()->addDays(2))              // one date for the whole batch
+    ->add(fn ($e) => $e->table('orders')->whereKey($userId, 'user_id')->delete())
+    ->add(fn ($e) => $e->table('profiles')->whereKey($userId, 'user_id')->redact(['bio' => null, 'avatar' => null]))
+    ->add(fn ($e) => $e->model($user)->delete())  // last, as it is last in the order
+    ->register();
+
+$batch->id;   // the group id: keep it wherever your application tracks the erasure
+```
+
+Each operation is an independent request (own ULID, own line in the journal); the batch only relates them with a shared `group_id` and a single `effective_at`. `add()` also accepts an already built operation. A batch needs at least one operation, and it is written to the journal together, in order.
+
+- **Order:** operations run in the order they were added (by ULID). There are no dependencies between them: register children before parents, or use `ON DELETE CASCADE`. If one operation fails, the others still run and the batch stays `partial` until it is retried.
+- **Progress:** `LaravelDataErasure::batch($id)->status()` returns `executed` of `total` (`$status->progress()` is `"1/3"`) and a `BatchState`: `NotStarted`, `Partial`, `Complete` or `Cancelled`.
+- **Cancelling:** `LaravelDataErasure::batch($id)->cancel()` cancels the whole batch or nothing. It is refused once any operation was executed, and from `cancel_margin_seconds` (5 by default) before the effective date, so the executor can never be running it. The default effective date is *now*: set a date in the future if you want a window to cancel. One operation of a batch cannot be cancelled alone.
+- **Pruning:** a batch is forgotten as a unit, when all of its operations have expired.
+- Recovery needs nothing special: every operation carries its `group_id` in the journal.
 
 ## Executing requests
 
@@ -241,7 +267,7 @@ Pruning compacts every journal and then removes the rows. Set the retention to a
 
 - **Locks:** requests are serialised with Laravel cache locks. Use a cache driver with locks shared by all processes and servers (`database`, `redis`, `memcached`). `file` is valid on one server only; `array` only in tests.
 - **Protect the JSONL like the database.** The format has no signature in this version (a reserved optional `hash` field is ignored by readers): whoever can edit it could add erasure requests. Do not mix journals of different environments.
-- **Identifiers are personal data.** Record ids can still identify a person. Reusing primary keys can make an old request erase a different record.
+- **Never put personal data in a request.** `record_id`, the column of the `where`, the replacement values and the payload end up in the journal and the table, and the journal is not erased by the request itself. Use only opaque identifiers (a primary key, a ULID), never an email, a name or a phone number. The package cannot check it: it is your application's responsibility. Reusing primary keys can make an old request erase a different record.
 - **Best effort, not exactly-once.** A process dying between the journal write and the database write leaves a cancellation only in the journal until the next import. An erasure can run twice.
 - The journal cannot be rescued if every copy is lost, and `fsync` durability depends on your disks and filesystem.
 - Generic `delete`/`redact` strategies use the Query Builder on MySQL, MariaDB, PostgreSQL, SQLite and SQL Server. For anything else, or anything beyond a row, use a custom strategy.

@@ -72,7 +72,7 @@ it('does not store the original values of the data to erase', function () {
     $decoded = json_decode(trim(file_get_contents($this->path)), true);
 
     expect(array_keys($decoded))->toBe([
-        'version', 'id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
+        'version', 'id', 'group_id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
         'effective_at', 'executed_at', 'created_at', 'updated_at', 'deleted_at',
     ]);
 })->group('INV-016');

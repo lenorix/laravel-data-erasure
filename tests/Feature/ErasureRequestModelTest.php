@@ -10,7 +10,7 @@ use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 
 it('creates the table with every column of the specification', function () {
     expect(Schema::getColumnListing('erasure_requests'))->toEqualCanonicalizing([
-        'id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
+        'id', 'group_id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
         'effective_at', 'executed_at', 'created_at', 'updated_at', 'deleted_at',
     ]);
 })->group('INV-044', 'INV-049');

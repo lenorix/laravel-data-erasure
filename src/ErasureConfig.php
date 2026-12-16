@@ -90,4 +90,18 @@ final readonly class ErasureConfig
 
         return $value;
     }
+
+    /**
+     * Seconds before the effective date of a batch after which it can no longer be cancelled.
+     */
+    public function batchCancelMarginSeconds(): int
+    {
+        $value = $this->config->get('data-erasure.batches.cancel_margin_seconds', 5);
+
+        if (! is_int($value) || $value < 0) {
+            throw new InvalidConfigurationException('data-erasure.batches.cancel_margin_seconds must be an integer of 0 or more.');
+        }
+
+        return $value;
+    }
 }

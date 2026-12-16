@@ -49,11 +49,30 @@ final class JournalFile
      */
     public function append(string $line): void
     {
-        if (str_contains($line, "\n") || str_contains($line, "\r")) {
-            throw new JournalException('A journal line cannot contain line breaks.');
+        $this->appendLines([$line]);
+    }
+
+    /**
+     * Appends several complete lines in order, under one lock and with one
+     * write and one sync, so a batch of requests reaches the journal together.
+     *
+     * @param  list<string>  $lines
+     *
+     * @throws JournalException
+     */
+    public function appendLines(array $lines): void
+    {
+        foreach ($lines as $line) {
+            if (str_contains($line, "\n") || str_contains($line, "\r")) {
+                throw new JournalException('A journal line cannot contain line breaks.');
+            }
         }
 
-        $this->withLock(function () use ($line): void {
+        if ($lines === []) {
+            return;
+        }
+
+        $this->withLock(function () use ($lines): void {
             $handle = @fopen($this->path, 'a+b');
 
             if ($handle === false) {
@@ -61,7 +80,7 @@ final class JournalFile
             }
 
             try {
-                $this->writeLine($handle, $line);
+                $this->writeLines($handle, $lines);
             } finally {
                 fclose($handle);
             }
@@ -130,11 +149,12 @@ final class JournalFile
 
     /**
      * @param  resource  $handle
+     * @param  list<string>  $lines
      */
-    private function writeLine($handle, string $line): void
+    private function writeLines($handle, array $lines): void
     {
         $prefix = $this->endsWithPartialLine($handle) ? "\n" : '';
-        $data = $prefix.$line."\n";
+        $data = $prefix.implode("\n", $lines)."\n";
         $length = strlen($data);
         $written = 0;
 

@@ -23,6 +23,7 @@ use Lenorix\LaravelDataErasure\Registration\Canceller;
  * An erasure request: which record must be erased, how and from when.
  *
  * @property string $id
+ * @property string|null $group_id
  * @property string $connection
  * @property string $container
  * @property string|null $model
@@ -56,6 +57,7 @@ class ErasureRequest extends Model
      */
     public const IMMUTABLE_FIELDS = [
         'id',
+        'group_id',
         'connection',
         'container',
         'model',

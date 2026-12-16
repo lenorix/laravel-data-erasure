@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
 use Lenorix\LaravelDataErasure\Execution\ExecutionSummary;
 use Lenorix\LaravelDataErasure\Execution\Executor;
+use Lenorix\LaravelDataErasure\Registration\Batch;
+use Lenorix\LaravelDataErasure\Registration\BatchBuilder;
 use Lenorix\LaravelDataErasure\Registration\Canceller;
 use Lenorix\LaravelDataErasure\Registration\ErasureBuilder;
 use Lenorix\LaravelDataErasure\Registration\PersistenceResult;
@@ -69,6 +71,20 @@ final class LaravelDataErasure
     public function container(string $container): ErasureBuilder
     {
         return new ErasureBuilder($this->registrar, $this->config, $container);
+    }
+
+    /**
+     * Without an id, starts a batch: several operations that are one erasure
+     * (one group id, one effective date). With the id of an existing batch,
+     * gives access to its progress and its cancellation.
+     *
+     * @return ($id is null ? BatchBuilder : Batch)
+     */
+    public function batch(?string $id = null): BatchBuilder|Batch
+    {
+        return $id === null
+            ? new BatchBuilder($this, $this->registrar)
+            : new Batch($id, $this->canceller);
     }
 
     /**

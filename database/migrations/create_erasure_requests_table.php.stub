@@ -20,6 +20,8 @@ return new class extends Migration
 
         Schema::connection($this->getConnection())->create($name, function (Blueprint $table) use ($name) {
             $table->ulid('id')->primary();
+            // Requests registered together as one batch share it; null for a single request.
+            $table->ulid('group_id')->nullable();
             $table->string('connection', 100);
             $table->string('container', 191);
             $table->string('model', 191)->nullable();
@@ -36,6 +38,8 @@ return new class extends Migration
             $table->index(['deleted_at', 'executed_at', 'effective_at'], $name.'_state_idx');
             // Requests related to one affected record.
             $table->index(['connection', 'container', 'record_id'], $name.'_target_idx');
+            // Requests of one batch.
+            $table->index('group_id', $name.'_group_idx');
             // Requests eligible for pruning.
             $table->index('executed_at', $name.'_executed_idx');
         });

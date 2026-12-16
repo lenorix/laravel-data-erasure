@@ -19,6 +19,12 @@ return [
         'fsync' => true,
     ],
 
+    'batches' => [
+        // A batch can be cancelled only until this many seconds before its effective
+        // date, which leaves the executor no chance to start it while it is cancelled.
+        'cancel_margin_seconds' => 5,
+    ],
+
     'retention' => [
         // Years to keep finished requests. null disables automatic pruning.
         'years' => 20,

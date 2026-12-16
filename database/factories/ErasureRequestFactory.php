@@ -24,6 +24,7 @@ class ErasureRequestFactory extends Factory
         $now = CarbonImmutable::now('UTC')->setMicrosecond(0);
 
         return [
+            'group_id' => null,
             'connection' => 'testing',
             'container' => 'users',
             'model' => 'user',

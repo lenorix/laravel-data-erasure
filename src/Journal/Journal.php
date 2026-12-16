@@ -41,6 +41,16 @@ final readonly class Journal
 
     public function append(ErasureRecord $record): AppendResult
     {
+        return $this->appendMany([$record]);
+    }
+
+    /**
+     * Writes several records together, in order, as one append.
+     *
+     * @param  list<ErasureRecord>  $records
+     */
+    public function appendMany(array $records): AppendResult
+    {
         if (! $this->enabled()) {
             return AppendResult::disabled();
         }
@@ -51,12 +61,12 @@ final readonly class Journal
             return new AppendResult(true, 1, ['configuration' => $exception->getMessage()]);
         }
 
-        $line = $record->toJsonLine();
+        $lines = array_map(static fn (ErasureRecord $record): string => $record->toJsonLine(), $records);
         $failures = [];
 
         foreach ($destinations as $destination) {
             try {
-                $destination->file->append($line);
+                $destination->file->appendLines($lines);
             } catch (Throwable $exception) {
                 $failures[$destination->path] = $exception->getMessage();
             }

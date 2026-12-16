@@ -83,6 +83,56 @@ final readonly class Registrar
     }
 
     /**
+     * Writes the requests of one batch together: one append to the journal, in
+     * order, and one transaction in the database.
+     *
+     * @param  list<ErasureRecord>  $records
+     *
+     * @throws PersistenceFailedException when neither the journal nor the database hold the batch.
+     */
+    public function registerBatch(string $groupId, array $records): BatchResult
+    {
+        $append = $this->journal->appendMany($records);
+
+        $databaseError = null;
+
+        try {
+            (new ErasureRequest)->getConnection()->transaction(function () use ($records): void {
+                foreach ($records as $record) {
+                    $this->storeInDatabase($record);
+                }
+            });
+        } catch (Throwable $exception) {
+            $databaseError = $exception;
+        }
+
+        $results = array_map(
+            static fn (ErasureRecord $record): PersistenceResult => new PersistenceResult($record, $append->enabled, $append->destinations, $append->failures, $databaseError),
+            $records,
+        );
+
+        $first = $results[0];
+
+        foreach ($append->failures as $destination => $message) {
+            $this->events->dispatch(new ErasureJournalFailed($first->record, $destination, $message));
+        }
+
+        if ($databaseError !== null || $first->lost()) {
+            $this->events->dispatch(new ErasurePersistenceFailed($first->record, $first));
+        }
+
+        if ($first->lost()) {
+            throw new PersistenceFailedException($first);
+        }
+
+        foreach ($results as $result) {
+            $this->events->dispatch(new ErasureRegistered($result->record, $result));
+        }
+
+        return new BatchResult($groupId, $results);
+    }
+
+    /**
      * Retrying with an ULID that already exists must be the same request: appending a
      * different one to the journal would create an identity conflict on the next import.
      */

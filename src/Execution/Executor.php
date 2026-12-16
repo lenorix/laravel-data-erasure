@@ -142,6 +142,13 @@ final readonly class Executor
             return;
         }
 
+        // A batch with any cancelled request is cancelled as a whole.
+        if ($row->group_id !== null && ErasureRequest::withTrashed()->where('group_id', $row->group_id)->whereNotNull('deleted_at')->exists()) {
+            $summary->skipped++;
+
+            return;
+        }
+
         $record = ErasureRecord::fromModel($row);
 
         try {

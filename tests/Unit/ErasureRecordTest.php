@@ -45,7 +45,7 @@ it('writes one line without newlines and with the format version', function () {
     expect($line)->not->toContain("\n")
         ->and(json_decode($line, true)['version'])->toBe(1)
         ->and(array_keys(json_decode($line, true)))->toBe([
-            'version', 'id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
+            'version', 'id', 'group_id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
             'effective_at', 'executed_at', 'created_at', 'updated_at', 'deleted_at',
         ]);
 })->group('INV-069', 'INV-012');

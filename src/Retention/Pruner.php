@@ -59,11 +59,23 @@ final readonly class Pruner
         // journal knows something the row does not, so the row must not be removed either.
         $retained = [];
 
-        $expired = function (ErasureRecord $folded) use ($now, &$retained): bool {
+        // A batch is forgotten as a unit: while any of its requests is not expired, none is.
+        $groups = [];
+        $blocked = function (?string $groupId) use ($cutoff, &$groups): bool {
+            return $groupId !== null && ($groups[$groupId] ??= $this->groupBlocked($groupId, $cutoff));
+        };
+
+        $expired = function (ErasureRecord $folded) use ($now, &$retained, $blocked): bool {
             $row = ErasureRequest::withTrashed()->find($folded->id);
 
             if ($row === null) {
-                return $this->policy->isExpired($folded, $now);
+                $drop = $this->policy->isExpired($folded, $now) && ! $blocked($folded->groupId);
+
+                if (! $drop) {
+                    $retained[$folded->id] = true;
+                }
+
+                return $drop;
             }
 
             // A line is dropped only if the table row goes too (expired on its own) and the
@@ -72,7 +84,8 @@ final readonly class Pruner
             $merged = $this->reconciler->merge($fromDatabase, $folded)->record;
             $drop = $merged !== null
                 && $this->policy->isExpired($fromDatabase, $now)
-                && $this->policy->isExpired($merged, $now);
+                && $this->policy->isExpired($merged, $now)
+                && ! $blocked($folded->groupId);
 
             if (! $drop) {
                 $retained[$folded->id] = true;
@@ -97,7 +110,7 @@ final readonly class Pruner
             return $result;
         }
 
-        $result->deleted = $this->deleteFromDatabase($cutoff, $retained);
+        $result->deleted = $this->deleteFromDatabase($cutoff, $retained, $blocked);
 
         $this->events->dispatch(new ErasurePruned($result->deleted));
 
@@ -121,13 +134,27 @@ final readonly class Pruner
     }
 
     /**
-     * @param  array<string, true>  $retained
+     * True when some request of the batch is not eligible for pruning yet.
      */
-    private function deleteFromDatabase(CarbonImmutable $cutoff, array $retained): int
+    private function groupBlocked(string $groupId, CarbonImmutable $cutoff): bool
+    {
+        return ErasureRequest::withTrashed()
+            ->where('group_id', $groupId)
+            ->whereNotIn('id', $this->eligible($cutoff)->select('id'))
+            ->exists();
+    }
+
+    /**
+     * @param  array<string, true>  $retained
+     * @param  callable(?string): bool  $blocked
+     */
+    private function deleteFromDatabase(CarbonImmutable $cutoff, array $retained, callable $blocked): int
     {
         $deleted = 0;
 
-        $ids = $this->eligible($cutoff)->pluck('id')->reject(fn ($id): bool => isset($retained[$id]));
+        $ids = $this->eligible($cutoff)->pluck('group_id', 'id')
+            ->reject(fn ($groupId, $id): bool => isset($retained[$id]) || $blocked($groupId))
+            ->keys();
 
         foreach ($ids->chunk(500) as $chunk) {
             $deleted += ErasureRequest::withinPackageOperation(

@@ -32,6 +32,8 @@ final class ErasureBuilder
 
     private ?DateTimeInterface $effectiveAt = null;
 
+    private bool $inBatch = false;
+
     public function __construct(
         private readonly Registrar $registrar,
         private readonly Repository $config,
@@ -63,6 +65,10 @@ final class ErasureBuilder
 
     public function effectiveAt(DateTimeInterface|string $date): self
     {
+        if ($this->inBatch) {
+            throw InvalidErasureRecordException::because('The effective date of a batch is set on the batch, not on its operations.');
+        }
+
         $this->effectiveAt = CarbonImmutable::parse($date);
 
         return $this;
@@ -102,6 +108,38 @@ final class ErasureBuilder
      */
     public function toRecord(): ErasureRecord
     {
+        return $this->build(null, null);
+    }
+
+    /**
+     * Marks the builder as an operation of a batch: it can no longer be
+     * registered or scheduled on its own.
+     *
+     * @internal
+     */
+    public function markAsBatched(): self
+    {
+        if ($this->effectiveAt !== null) {
+            throw InvalidErasureRecordException::because('The effective date of a batch is set on the batch, not on its operations.');
+        }
+
+        $this->inBatch = true;
+
+        return $this;
+    }
+
+    /**
+     * Builds the record of one operation of a batch.
+     *
+     * @internal
+     */
+    public function toBatchRecord(string $groupId, CarbonImmutable $effectiveAt): ErasureRecord
+    {
+        return $this->build($groupId, $effectiveAt);
+    }
+
+    private function build(?string $groupId, ?CarbonImmutable $batchEffectiveAt): ErasureRecord
+    {
         if ($this->recordId === null) {
             throw InvalidErasureRecordException::because('The affected record is missing: call whereKey() or use model().');
         }
@@ -117,11 +155,12 @@ final class ErasureBuilder
             recordId: $this->recordId,
             strategy: $this->strategy,
             payload: $this->payload(),
-            effectiveAt: $this->effectiveAt ?? $now,
+            effectiveAt: $batchEffectiveAt ?? $this->effectiveAt ?? $now,
             executedAt: null,
             createdAt: $now,
             updatedAt: $now,
             deletedAt: null,
+            groupId: $groupId,
         );
     }
 
@@ -132,6 +171,10 @@ final class ErasureBuilder
      */
     public function register(): PersistenceResult
     {
+        if ($this->inBatch) {
+            throw InvalidErasureRecordException::because('This operation belongs to a batch: register the batch, not the operation.');
+        }
+
         return $this->registrar->register($this->toRecord());
     }
 
