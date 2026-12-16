@@ -88,6 +88,19 @@ final class ErasureRequestBuilder extends Builder
         throw ForbiddenOperationException::make('Increment', 'Requests have no counters.');
     }
 
+    /**
+     * @param  array<array-key, mixed>  $values
+     */
+    public function insertOrIgnore(array $values): never
+    {
+        throw ForbiddenOperationException::make('insertOrIgnore', 'Requests are written by the package only.');
+    }
+
+    public function truncate(): never
+    {
+        throw ForbiddenOperationException::make('Truncate', 'Requests are only removed by the retention policy.');
+    }
+
     public function incrementEach(array $columns, array $extra = [])
     {
         throw ForbiddenOperationException::make('Increment', 'Requests have no counters.');

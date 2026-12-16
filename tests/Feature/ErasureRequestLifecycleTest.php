@@ -165,3 +165,11 @@ it('keeps the guards for quiet saves, observers and incrementEach', function () 
 
     expect(fn () => ErasureRequest::query()->incrementEach(['effective_at' => 1]))->toThrow(ForbiddenOperationException::class);
 })->group('INV-050');
+
+it('blocks truncate and insertOrIgnore', function () {
+    ErasureRequest::factory()->create();
+
+    expect(fn () => ErasureRequest::query()->truncate())->toThrow(ForbiddenOperationException::class)
+        ->and(fn () => ErasureRequest::query()->insertOrIgnore([['id' => 'x']]))->toThrow(ForbiddenOperationException::class)
+        ->and(ErasureRequest::query()->count())->toBe(1);
+})->group('INV-050', 'INV-085');
