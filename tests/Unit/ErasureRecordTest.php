@@ -37,7 +37,7 @@ it('round-trips through a JSON line for random records', function () {
         expect($back->equals($record))->toBeTrue("seed {$seed}");
         expect($back->toJsonLine())->toBe($record->toJsonLine(), "seed {$seed}");
     }
-})->group('INV-004');
+})->group('INV-069');
 
 it('writes one line without newlines and with the format version', function () {
     $line = sampleRecord(['recordId' => "with\u{2028}separator"])->toJsonLine();
@@ -48,13 +48,13 @@ it('writes one line without newlines and with the format version', function () {
             'version', 'id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
             'effective_at', 'executed_at', 'created_at', 'updated_at', 'deleted_at',
         ]);
-})->group('INV-003');
+})->group('INV-069', 'INV-012');
 
 it('writes UTC dates with second precision', function () {
     $record = sampleRecord(['effectiveAt' => CarbonImmutable::parse('2026-12-20T09:00:00.987+09:00')]);
 
     expect($record->toArray()['effective_at'])->toBe('2026-12-20T00:00:00Z');
-})->group('INV-008');
+});
 
 it('normalizes the ULID to lowercase', function () {
     expect(sampleRecord(['id' => strtoupper('01j9zk3m4n5p6q7r8s9t0v1w2x')])->id)->toBe('01j9zk3m4n5p6q7r8s9t0v1w2x');
@@ -64,7 +64,7 @@ it('ignores unknown keys such as the reserved hash', function () {
     $data = sampleRecord()->toArray() + ['hash' => 'abc', 'future' => 1];
 
     expect(ErasureRecord::fromArray($data)->equals(sampleRecord()))->toBeTrue();
-})->group('INV-092');
+});
 
 it('accepts offsets and fractional seconds when reading', function () {
     $data = sampleRecord()->toArray();
@@ -80,7 +80,7 @@ it('rejects malformed lines', function (string $line) {
     'a list' => ['[1,2,3]'],
     'a scalar' => ['42'],
     'empty' => [''],
-])->throws(InvalidErasureRecordException::class)->group('INV-005');
+])->throws(InvalidErasureRecordException::class)->group('INV-013', 'INV-042');
 
 it('rejects invalid values', function (string $key, mixed $value) {
     $data = sampleRecord()->toArray();
@@ -103,14 +103,14 @@ it('rejects invalid values', function (string $key, mixed $value) {
     'unknown payload key' => ['payload', ['key' => 'id', 'extra' => 1]],
     'bad payload key' => ['payload', ['key' => 'id; --']],
     'executed not string' => ['executed_at', 5],
-])->throws(InvalidErasureRecordException::class)->group('INV-005');
+])->throws(InvalidErasureRecordException::class)->group('INV-043', 'INV-042');
 
 it('requires every field', function () {
     $data = sampleRecord()->toArray();
     unset($data['deleted_at']);
 
     ErasureRecord::fromArray($data);
-})->throws(InvalidErasureRecordException::class)->group('INV-005');
+})->throws(InvalidErasureRecordException::class)->group('INV-069');
 
 it('validates the redact payload', function (?array $payload) {
     sampleRecord(['strategy' => ErasureStrategy::Redact, 'payload' => $payload]);
@@ -143,7 +143,7 @@ it('names the differing identity fields', function () {
     $other = sampleRecord(['recordId' => '43', 'container' => 'accounts']);
 
     expect(sampleRecord()->differingIdentityFields($other))->toBe(['container', 'record_id']);
-})->group('INV-050');
+})->group('INV-005');
 
 it('tells a null model from an empty one', function () {
     expect(sampleRecord(['model' => null])->hasSameIdentityAs(sampleRecord(['model' => 'App\\Models\\User'])))->toBeFalse();
@@ -158,4 +158,4 @@ it('converts to and from the Eloquent model without losing data', function () {
 
         expect(ErasureRecord::fromModel($fresh)->equals($record))->toBeTrue("seed {$seed}");
     }
-})->group('INV-004', 'INV-008');
+})->group('INV-076');

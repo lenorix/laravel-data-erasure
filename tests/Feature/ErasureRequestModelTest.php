@@ -13,7 +13,7 @@ it('creates the table with every column of the specification', function () {
         'id', 'connection', 'container', 'model', 'record_id', 'strategy', 'payload',
         'effective_at', 'executed_at', 'created_at', 'updated_at', 'deleted_at',
     ]);
-})->group('INV-044');
+})->group('INV-044', 'INV-049');
 
 it('creates the indexes of the specification', function () {
     $indexed = collect(Schema::getIndexes('erasure_requests'))->map(fn (array $i) => $i['columns']);
@@ -69,7 +69,7 @@ it('stores dates in UTC whatever the application timezone is', function () {
     } finally {
         date_default_timezone_set($previous);
     }
-})->group('INV-008');
+});
 
 it('drops sub-second precision', function () {
     $request = ErasureRequest::factory()->create([
@@ -88,7 +88,7 @@ it('does not stamp dates on its own', function () {
     CarbonImmutable::setTestNow();
 
     expect($request->fresh()->updated_at->equalTo($before))->toBeTrue();
-})->group('INV-008');
+});
 
 it('uses the configured table and connection', function () {
     config()->set('data-erasure.database.table', 'custom_erasures');

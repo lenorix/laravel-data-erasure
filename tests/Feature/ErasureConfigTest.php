@@ -17,7 +17,7 @@ it('has the defaults of the specification', function () {
         ->and(erasureConfig()->fsync())->toBeTrue()
         ->and(erasureConfig()->retentionYears())->toBe(20)
         ->and(erasureConfig()->journalPaths())->toBe([storage_path('erasure/erasure-log.jsonl')]);
-})->group('INV-017', 'INV-078', 'INV-079');
+})->group('INV-078', 'INV-079');
 
 it('reads runtime changes', function () {
     config()->set('data-erasure.retention.years', 5);

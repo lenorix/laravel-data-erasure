@@ -15,7 +15,7 @@ it('starts unconfirmed and is confirmed by a listener', function () {
     $event->confirm();
 
     expect($event->isConfirmed())->toBeTrue();
-})->group('INV-064');
+})->group('INV-026');
 
 it('stops the remaining listeners when one returns false', function () {
     $event = new ErasureRequested((new RandomRecords(1))->record());
@@ -27,7 +27,7 @@ it('stops the remaining listeners when one returns false', function () {
 
     // This is why the docblock tells listeners that do not handle a request to just return.
     expect($event->isConfirmed())->toBeFalse();
-})->group('INV-065');
+})->group('INV-026');
 
 it('confirms when a listener that does not handle the request simply returns', function () {
     $event = new ErasureRequested((new RandomRecords(1))->record());
@@ -38,4 +38,4 @@ it('confirms when a listener that does not handle the request simply returns', f
     event($event);
 
     expect($event->isConfirmed())->toBeTrue();
-})->group('INV-065');
+})->group('INV-026', 'INV-028');

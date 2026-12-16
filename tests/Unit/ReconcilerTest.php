@@ -37,19 +37,19 @@ it('is idempotent', function () {
         expect(merged($once, $b)->equals($once))->toBeTrue("seed {$gen->seed}")
             ->and(merged($once, $once)->equals($once))->toBeTrue("seed {$gen->seed}");
     }
-})->group('INV-029', 'INV-030');
+})->group('INV-077', 'INV-070');
 
 it('is commutative', function () {
     foreach (triples() as [$gen, $a, $b]) {
         expect(merged($a, $b)->equals(merged($b, $a)))->toBeTrue("seed {$gen->seed}");
     }
-})->group('INV-029', 'INV-030');
+})->group('INV-003', 'INV-070', 'INV-077');
 
 it('is associative', function () {
     foreach (triples() as [$gen, $a, $b, $c]) {
         expect(merged(merged($a, $b), $c)->equals(merged($a, merged($b, $c))))->toBeTrue("seed {$gen->seed}");
     }
-})->group('INV-029', 'INV-030');
+})->group('INV-003', 'INV-070', 'INV-077');
 
 it('gives the same result in any order of many sources', function () {
     foreach (triples(100) as [$gen, $a, $b, $c]) {
@@ -59,7 +59,7 @@ it('gives the same result in any order of many sources', function () {
             expect((new Reconciler)->mergeAll($order)->record->equals($expected))->toBeTrue("seed {$gen->seed}");
         }
     }
-})->group('INV-030');
+})->group('INV-003', 'INV-070', 'INV-071', 'INV-072', 'INV-073');
 
 it('never loses the executed date, never moves it back and keeps the cancellation', function () {
     foreach (triples() as [$gen, $a, $b]) {
@@ -80,7 +80,7 @@ it('never loses the executed date, never moves it back and keeps the cancellatio
         expect($result->createdAt->lessThanOrEqualTo(min($a->createdAt, $b->createdAt)))->toBeTrue()
             ->and($result->updatedAt->greaterThanOrEqualTo(max($a->updatedAt, $b->updatedAt)))->toBeTrue();
     }
-})->group('INV-026', 'INV-027', 'INV-028');
+})->group('INV-036', 'INV-062', 'INV-019', 'INV-074');
 
 it('does not alter identity fields', function () {
     foreach (triples(100) as [$gen, $a, $b]) {
@@ -107,7 +107,7 @@ it('keeps an executed and cancelled request with both dates', function () {
 
     expect($result->executedAt?->equalTo($base->createdAt->addDay()))->toBeTrue()
         ->and($result->deletedAt?->equalTo($base->createdAt->addDays(2)))->toBeTrue();
-})->group('INV-036');
+})->group('INV-020', 'INV-074');
 
 it('refuses to merge different identities and names the fields', function () {
     $a = (new RandomRecords(3))->record();
@@ -122,7 +122,7 @@ it('refuses to merge different identities and names the fields', function () {
     expect($result->hasConflict())->toBeTrue()
         ->and($result->record)->toBeNull()
         ->and($result->conflictingFields)->toContain('record_id', 'strategy', 'payload');
-})->group('INV-050');
+})->group('INV-005', 'INV-006');
 
 it('returns null when merging nothing and stops at the first conflict', function () {
     $a = (new RandomRecords(4))->record();

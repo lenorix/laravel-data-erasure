@@ -22,7 +22,7 @@ it('cancels a pending request with delete() and keeps the row', function () {
 
     expect($row->deleted_at)->not->toBeNull()
         ->and($row->updated_at)->toBe($row->deleted_at);
-})->group('INV-021');
+})->group('INV-021', 'INV-095');
 
 it('cancels with explicit UTC dates whatever the application timezone is', function () {
     $previous = date_default_timezone_get();
@@ -39,7 +39,7 @@ it('cancels with explicit UTC dates whatever the application timezone is', funct
         CarbonImmutable::setTestNow();
         date_default_timezone_set($previous);
     }
-})->group('INV-008');
+});
 
 it('treats cancelling a cancelled request as a no-op', function () {
     $request = ErasureRequest::factory()->cancelled()->create();
@@ -62,7 +62,7 @@ it('never restores a cancelled request', function () {
         ->and(fn () => ErasureRequest::withTrashed()->whereKey($request->id)->restore())->toThrow(CannotRestoreCancelledRequest::class)
         ->and(fn () => ErasureRequest::withTrashed()->whereKey($request->id)->update(['deleted_at' => null]))->toThrow(CannotRestoreCancelledRequest::class)
         ->and(ErasureRequest::withTrashed()->find($request->id)->trashed())->toBeTrue();
-})->group('INV-019', 'INV-051');
+})->group('INV-051', 'INV-019');
 
 it('does not reactivate a cancelled request by editing the attribute', function () {
     $request = ErasureRequest::factory()->cancelled()->create();
@@ -114,7 +114,7 @@ it('forbids force delete outside package operations', function () {
     expect(fn () => $request->forceDelete())->toThrow(ForbiddenOperationException::class)
         ->and(fn () => ErasureRequest::query()->forceDelete())->toThrow(ForbiddenOperationException::class)
         ->and(ErasureRequest::query()->count())->toBe(1);
-})->group('INV-048', 'INV-085', 'INV-095');
+})->group('INV-048', 'INV-085');
 
 it('allows force delete inside a package operation', function () {
     $request = ErasureRequest::factory()->create();
