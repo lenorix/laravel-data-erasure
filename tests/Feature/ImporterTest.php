@@ -281,9 +281,8 @@ it('adds database knowledge missing from the own journal only when the journal i
     expect(lineCount($this->current))->toBe(2);
 })->group('INV-075');
 
-it('combines several journal destinations so each ends up with all the information', function () {
+it('combines several sources so the journal ends up with all the information', function () {
     $second = $this->journalDir.'/second/erasure-log.jsonl';
-    config()->set('data-erasure.journal.paths', [$this->current, $second]);
     $x = pending(18);
     $y = pending(19);
     writeSource($this->current, [$x]);
@@ -294,17 +293,16 @@ it('combines several journal destinations so each ends up with all the informati
     expect($result->inserted)->toBe(2)
         ->and(ErasureRequest::withTrashed()->findOrFail($x->id)->trashed())->toBeTrue();
 
-    foreach ([$this->current, $second] as $path) {
-        $folded = (new Reconciler)->mergeAll(array_map(fn ($l) => ErasureRecord::fromArray($l), $this->journalLines($path)));
-        expect(collect($this->journalLines($path))->pluck('id')->unique()->sort()->values()->all())->toBe(collect([$x->id, $y->id])->sort()->values()->all());
-        $xFold = (new Reconciler)->mergeAll(array_map(fn ($l) => ErasureRecord::fromArray($l), array_values(array_filter($this->journalLines($path), fn ($l) => $l['id'] === $x->id))));
-        expect($xFold->record->deletedAt)->not->toBeNull();
-    }
+    $lines = $this->journalLines($this->current);
+    $xFold = (new Reconciler)->mergeAll(array_map(fn ($l) => ErasureRecord::fromArray($l), array_values(array_filter($lines, fn ($l) => $l['id'] === $x->id))));
 
-    $sizes = [lineCount($this->current), lineCount($second)];
+    expect(collect($lines)->pluck('id')->unique()->sort()->values()->all())->toBe(collect([$x->id, $y->id])->sort()->values()->all())
+        ->and($xFold->record->deletedAt)->not->toBeNull();
+
+    $size = lineCount($this->current);
     $again = importer()->import([$this->current, $second]);
 
-    expect($again->unchanged)->toBe(2)->and([lineCount($this->current), lineCount($second)])->toBe($sizes);
+    expect($again->unchanged)->toBe(2)->and(lineCount($this->current))->toBe($size);
 })->group('INV-037', 'INV-075');
 
 it('recovers from a journal without needing the original database', function () {

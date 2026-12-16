@@ -12,7 +12,7 @@ function retentionPolicy(?int $years): RetentionPolicy
 {
     $config = new Repository(['data-erasure' => ['retention' => ['years' => $years]]]);
 
-    return new RetentionPolicy(new ErasureConfig($config, app('filesystem')));
+    return new RetentionPolicy(new ErasureConfig($config));
 }
 
 function retentionRecord(?string $executed, ?string $deleted)

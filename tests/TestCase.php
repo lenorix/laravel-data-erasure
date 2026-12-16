@@ -22,7 +22,7 @@ class TestCase extends Orchestra
         );
 
         $this->journalDir = sys_get_temp_dir().'/erasure-test-'.bin2hex(random_bytes(6));
-        config()->set('data-erasure.journal.paths', [$this->journalDir.'/erasure-log.jsonl']);
+        config()->set('data-erasure.journal.path', $this->journalDir.'/erasure-log.jsonl');
         config()->set('data-erasure.journal.fsync', false);
 
         Schema::create('users', function (Blueprint $table) {

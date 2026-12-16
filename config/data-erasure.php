@@ -13,11 +13,8 @@ return [
     'journal' => [
         'enabled' => true,
 
-        // One or more destinations. Each one is an absolute path or a local disk:
-        // ['disk' => 'local', 'path' => 'erasure/erasure-log.jsonl'].
-        'paths' => [
-            storage_path('erasure/erasure-log.jsonl'),
-        ],
+        // Absolute path of the journal file, on the local filesystem of this machine.
+        'path' => storage_path('erasure/erasure-log.jsonl'),
 
         'fsync' => true,
     ],

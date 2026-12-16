@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Lenorix\LaravelDataErasure;
 
 use Illuminate\Contracts\Config\Repository;
-use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
-use Illuminate\Filesystem\FilesystemAdapter;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidConfigurationException;
 
 /**
@@ -16,10 +14,7 @@ use Lenorix\LaravelDataErasure\Exceptions\InvalidConfigurationException;
  */
 final readonly class ErasureConfig
 {
-    public function __construct(
-        private Repository $config,
-        private FilesystemFactory $filesystems,
-    ) {}
+    public function __construct(private Repository $config) {}
 
     /**
      * Connection that stores the erasure requests (null = Laravel default).
@@ -61,37 +56,21 @@ final readonly class ErasureConfig
     }
 
     /**
-     * Absolute file paths of every journal destination.
-     *
-     * @return list<string>
+     * Absolute path of the journal file, or null when the journal is disabled.
      */
-    public function journalPaths(): array
+    public function journalPath(): ?string
     {
-        $entries = $this->config->get('data-erasure.journal.paths', []);
-
-        if (is_string($entries)) {
-            $entries = [$entries];
+        if (! $this->journalEnabled()) {
+            return null;
         }
 
-        if (! is_array($entries)) {
-            throw new InvalidConfigurationException('data-erasure.journal.paths must be an array.');
+        $path = $this->config->get('data-erasure.journal.path');
+
+        if (! is_string($path) || $path === '') {
+            throw new InvalidConfigurationException('The journal is enabled but data-erasure.journal.path is not a non-empty string.');
         }
 
-        $paths = [];
-
-        foreach ($entries as $entry) {
-            $path = $this->resolvePath($entry);
-
-            if (! in_array($path, $paths, true)) {
-                $paths[] = $path;
-            }
-        }
-
-        if ($this->journalEnabled() && $paths === []) {
-            throw new InvalidConfigurationException('The journal is enabled but data-erasure.journal.paths is empty.');
-        }
-
-        return $paths;
+        return $path;
     }
 
     /**
@@ -110,35 +89,5 @@ final readonly class ErasureConfig
         }
 
         return $value;
-    }
-
-    private function resolvePath(mixed $entry): string
-    {
-        if (is_string($entry) && $entry !== '') {
-            return $entry;
-        }
-
-        if (is_array($entry) && isset($entry['disk'], $entry['path']) && is_string($entry['disk']) && is_string($entry['path'])) {
-            return $this->resolveDiskPath($entry['disk'], $entry['path']);
-        }
-
-        throw new InvalidConfigurationException('Each data-erasure.journal.paths entry must be a path or a [disk, path] pair.');
-    }
-
-    private function resolveDiskPath(string $disk, string $path): string
-    {
-        $driver = $this->config->get("filesystems.disks.{$disk}.driver");
-
-        if ($driver !== 'local') {
-            throw new InvalidConfigurationException("Journal disk [{$disk}] must use the local driver.");
-        }
-
-        $filesystem = $this->filesystems->disk($disk);
-
-        if (! $filesystem instanceof FilesystemAdapter) {
-            throw new InvalidConfigurationException("Journal disk [{$disk}] is not a filesystem adapter.");
-        }
-
-        return $filesystem->path($path);
     }
 }

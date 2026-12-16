@@ -32,12 +32,11 @@ final readonly class Journal
             return [];
         }
 
-        $fsync = $this->config->fsync();
+        $path = $this->config->journalPath();
 
-        return array_map(
-            static fn (string $path): JournalDestination => new JournalDestination($path, $fsync),
-            $this->config->journalPaths(),
-        );
+        // One local file today. The list shape is kept so more destinations
+        // (for example Laravel filesystem disks) can be added later.
+        return $path === null ? [] : [new JournalDestination($path, $this->config->fsync())];
     }
 
     public function append(ErasureRecord $record): AppendResult

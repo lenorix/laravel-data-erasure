@@ -18,7 +18,7 @@ it('has the defaults of the specification', function () {
         ->and(erasureConfig()->journalEnabled())->toBeTrue()
         ->and(erasureConfig()->fsync())->toBeTrue()
         ->and(erasureConfig()->retentionYears())->toBe(20)
-        ->and(erasureConfig()->journalPaths())->toBe([storage_path('erasure/erasure-log.jsonl')]);
+        ->and(erasureConfig()->journalPath())->toBe(storage_path('erasure/erasure-log.jsonl'));
 })->group('INV-078', 'INV-079');
 
 it('reads runtime changes', function () {
@@ -35,37 +35,17 @@ it('disables pruning when retention years is null', function () {
     expect(erasureConfig()->retentionYears())->toBeNull();
 })->group('INV-093');
 
-it('accepts several journal destinations and removes duplicates', function () {
-    config()->set('data-erasure.journal.paths', ['/a/log.jsonl', '/b/log.jsonl', '/a/log.jsonl']);
+it('rejects an enabled journal without a path', function () {
+    config()->set('data-erasure.journal.path', null);
 
-    expect(erasureConfig()->journalPaths())->toBe(['/a/log.jsonl', '/b/log.jsonl']);
-});
-
-it('resolves a local disk destination', function () {
-    config()->set('filesystems.disks.erasure', ['driver' => 'local', 'root' => '/tmp/erasure-disk']);
-    config()->set('data-erasure.journal.paths', [['disk' => 'erasure', 'path' => 'sub/log.jsonl']]);
-
-    expect(erasureConfig()->journalPaths())->toBe(['/tmp/erasure-disk/sub/log.jsonl']);
-});
-
-it('rejects remote disks as journal destinations', function () {
-    config()->set('filesystems.disks.remote', ['driver' => 's3']);
-    config()->set('data-erasure.journal.paths', [['disk' => 'remote', 'path' => 'log.jsonl']]);
-
-    erasureConfig()->journalPaths();
+    erasureConfig()->journalPath();
 })->throws(InvalidConfigurationException::class);
 
-it('rejects an enabled journal without destinations', function () {
-    config()->set('data-erasure.journal.paths', []);
-
-    erasureConfig()->journalPaths();
-})->throws(InvalidConfigurationException::class);
-
-it('allows an empty destination list when the journal is disabled', function () {
+it('needs no path when the journal is disabled', function () {
     config()->set('data-erasure.journal.enabled', false);
-    config()->set('data-erasure.journal.paths', []);
+    config()->set('data-erasure.journal.path', null);
 
-    expect(erasureConfig()->journalPaths())->toBe([]);
+    expect(erasureConfig()->journalPath())->toBeNull();
 });
 
 it('rejects invalid values', function (string $key, mixed $value, string $method) {
@@ -76,6 +56,6 @@ it('rejects invalid values', function (string $key, mixed $value, string $method
     'bad table' => ['data-erasure.database.table', 'bad name;', 'tableName'],
     'bad retention' => ['data-erasure.retention.years', 0, 'retentionYears'],
     'bad retention type' => ['data-erasure.retention.years', 'twenty', 'retentionYears'],
-    'bad path entry' => ['data-erasure.journal.paths', [42], 'journalPaths'],
+    'bad path' => ['data-erasure.journal.path', 42, 'journalPath'],
     'bad connection' => ['data-erasure.database.connection', 12, 'connectionName'],
 ])->throws(InvalidConfigurationException::class);

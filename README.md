@@ -42,9 +42,7 @@ return [
     ],
     'journal' => [
         'enabled' => true,
-        'paths' => [                     // every write goes to every destination
-            storage_path('erasure/erasure-log.jsonl'),
-            // ['disk' => 'local', 'path' => 'erasure/erasure-log.jsonl'],
+        'path' => storage_path('erasure/erasure-log.jsonl'),  // local file of this machine
         ],
         'fsync' => true,
     ],
