@@ -8,6 +8,8 @@ use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
+use Lenorix\LaravelDataErasure\Execution\ExecutionSummary;
+use Lenorix\LaravelDataErasure\Execution\Executor;
 use Lenorix\LaravelDataErasure\Registration\Canceller;
 use Lenorix\LaravelDataErasure\Registration\ErasureBuilder;
 use Lenorix\LaravelDataErasure\Registration\PersistenceResult;
@@ -21,6 +23,7 @@ final class LaravelDataErasure
     public function __construct(
         private readonly Registrar $registrar,
         private readonly Canceller $canceller,
+        private readonly Executor $executor,
         private readonly Repository $config,
     ) {}
 
@@ -75,6 +78,14 @@ final class LaravelDataErasure
     public function cancel(string $requestId): PersistenceResult
     {
         return $this->canceller->cancel($requestId);
+    }
+
+    /**
+     * Executes one request now, with the same conditions as the scheduled processing.
+     */
+    public function execute(string $requestId): ExecutionSummary
+    {
+        return $this->executor->execute($requestId);
     }
 
     /**

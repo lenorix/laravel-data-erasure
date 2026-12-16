@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Lenorix\LaravelDataErasure;
 
+use Lenorix\LaravelDataErasure\Execution\Executor;
+use Lenorix\LaravelDataErasure\Execution\StrategyResolver;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Recovery\Exporter;
 use Lenorix\LaravelDataErasure\Recovery\Importer;
@@ -31,6 +33,8 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $this->app->singleton(Registrar::class);
         $this->app->singleton(Canceller::class);
         $this->app->bind(Importer::class);
+        $this->app->singleton(Executor::class);
+        $this->app->singleton(StrategyResolver::class, fn ($app) => new StrategyResolver($app, []));
         $this->app->bind(Exporter::class);
         $this->app->singleton(Reconciler::class);
         $this->app->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache')));

@@ -1,0 +1,33 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lenorix\LaravelDataErasure\Execution;
+
+/**
+ * Outcome of a batch of executions.
+ */
+final class ExecutionSummary
+{
+    public int $examined = 0;
+
+    /** Applied and recorded. */
+    public int $executed = 0;
+
+    /** Not applied (or not recorded): they stay pending and can be retried. */
+    public int $failed = 0;
+
+    /** No longer eligible when their turn came (cancelled, executed or not effective). */
+    public int $skipped = 0;
+
+    /** Another process was working on them. */
+    public int $locked = 0;
+
+    /** @var list<string> */
+    public array $failures = [];
+
+    public function hasErrors(): bool
+    {
+        return $this->failed > 0;
+    }
+}
