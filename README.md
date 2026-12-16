@@ -43,7 +43,6 @@ return [
     'journal' => [
         'enabled' => true,
         'path' => storage_path('erasure/erasure-log.jsonl'),  // local file of this machine
-        ],
         'fsync' => true,
     ],
     'retention' => [
@@ -51,6 +50,39 @@ return [
     ],
 ];
 ```
+
+## Quick start
+
+The most common case: a user asks you to delete their account.
+
+**1. Run the executor on a schedule** (`routes/console.php`):
+
+```php
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('erasure:process')->everyMinute()->withoutOverlapping();
+Schedule::command('erasure:prune')->daily()->withoutOverlapping();
+```
+
+**2. Register the request where the user asks for the deletion:**
+
+```php
+use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
+
+LaravelDataErasure::model($user)->delete()->register();
+```
+
+That is all your code does. The request is saved in the table and in the journal file (`storage/erasure/erasure-log.jsonl`). Nothing is erased yet.
+
+**3. The scheduler executes it.** `erasure:process` deletes the row. To erase more than a row (related data, files, a search index, a CRM), use a [custom strategy](#custom-strategy-your-own-logic) instead of `delete()`.
+
+**4. Keep a copy outside the reach of a restore** and learn how to recover before you need it:
+
+```bash
+php artisan erasure:export /safe/erasure-requests.jsonl      # run it with your backups
+```
+
+See [Recovering after a restore](#recovering-after-a-restore).
 
 ## Registering a request
 
