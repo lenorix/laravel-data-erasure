@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Lenorix\LaravelDataErasure;
 
+use Lenorix\LaravelDataErasure\Commands\ExportCommand;
+use Lenorix\LaravelDataErasure\Commands\ImportCommand;
 use Lenorix\LaravelDataErasure\Commands\ProcessCommand;
 use Lenorix\LaravelDataErasure\Commands\ReplayCommand;
 use Lenorix\LaravelDataErasure\Execution\Executor;
@@ -28,7 +30,7 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $package
             ->name('laravel-data-erasure')
             ->hasConfigFile()
-            ->hasCommands([ProcessCommand::class, ReplayCommand::class])
+            ->hasCommands([ProcessCommand::class, ReplayCommand::class, ImportCommand::class, ExportCommand::class])
             ->hasMigration('create_erasure_requests_table');
     }
 
