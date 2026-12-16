@@ -13,7 +13,8 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
     {
         $package
             ->name('laravel-data-erasure')
-            ->hasConfigFile();
+            ->hasConfigFile()
+            ->hasMigration('create_erasure_requests_table');
     }
 
     public function packageRegistered(): void

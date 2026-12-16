@@ -1,0 +1,48 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Lenorix\LaravelDataErasure\ErasureConfig;
+
+return new class extends Migration
+{
+    public function getConnection(): ?string
+    {
+        return app(ErasureConfig::class)->connectionName();
+    }
+
+    public function up(): void
+    {
+        $name = app(ErasureConfig::class)->tableName();
+
+        Schema::connection($this->getConnection())->create($name, function (Blueprint $table) use ($name) {
+            $table->ulid('id')->primary();
+            $table->string('connection', 100);
+            $table->string('container', 191);
+            $table->string('model', 191)->nullable();
+            $table->string('record_id', 191);
+            $table->string('strategy', 20);
+            $table->json('payload')->nullable();
+            $table->dateTime('effective_at', 0);
+            $table->dateTime('executed_at', 0)->nullable();
+            $table->dateTime('created_at', 0);
+            $table->dateTime('updated_at', 0);
+            $table->dateTime('deleted_at', 0)->nullable();
+
+            // Pending requests (also serves deleted_at lookups through its prefix).
+            $table->index(['deleted_at', 'executed_at', 'effective_at'], $name.'_state_idx');
+            // Requests related to one affected record.
+            $table->index(['connection', 'container', 'record_id'], $name.'_target_idx');
+            // Requests eligible for pruning.
+            $table->index('executed_at', $name.'_executed_idx');
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::connection($this->getConnection())->dropIfExists(app(ErasureConfig::class)->tableName());
+    }
+};
