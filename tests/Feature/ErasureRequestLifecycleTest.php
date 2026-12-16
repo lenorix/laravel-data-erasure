@@ -1,0 +1,135 @@
+<?php
+
+declare(strict_types=1);
+
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
+use Lenorix\LaravelDataErasure\Exceptions\CannotRestoreCancelledRequest;
+use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
+use Lenorix\LaravelDataErasure\Exceptions\ImmutableFieldException;
+use Lenorix\LaravelDataErasure\Models\ErasureRequest;
+
+it('cancels a pending request with delete() and keeps the row', function () {
+    $request = ErasureRequest::factory()->create();
+
+    expect($request->delete())->toBeTrue()
+        ->and($request->trashed())->toBeTrue()
+        ->and(ErasureRequest::query()->count())->toBe(0)
+        ->and(ErasureRequest::withTrashed()->count())->toBe(1);
+
+    $row = DB::table('erasure_requests')->first();
+
+    expect($row->deleted_at)->not->toBeNull()
+        ->and($row->updated_at)->toBe($row->deleted_at);
+})->group('INV-021');
+
+it('cancels with explicit UTC dates whatever the application timezone is', function () {
+    $previous = date_default_timezone_get();
+    date_default_timezone_set('Asia/Tokyo');
+
+    try {
+        $request = ErasureRequest::factory()->create();
+        CarbonImmutable::setTestNow('2026-12-20 09:00:00');
+        $request->delete();
+
+        $row = DB::table('erasure_requests')->first();
+        expect($row->deleted_at)->toBe('2026-12-20 00:00:00');
+    } finally {
+        CarbonImmutable::setTestNow();
+        date_default_timezone_set($previous);
+    }
+})->group('INV-008');
+
+it('treats cancelling a cancelled request as a no-op', function () {
+    $request = ErasureRequest::factory()->cancelled()->create();
+    $deletedAt = DB::table('erasure_requests')->value('deleted_at');
+
+    expect($request->delete())->toBeTrue()
+        ->and(DB::table('erasure_requests')->value('deleted_at'))->toBe($deletedAt);
+})->group('INV-021');
+
+it('does not allow cancelling an executed request', function () {
+    $request = ErasureRequest::factory()->executed()->create();
+
+    $request->delete();
+})->throws(CannotCancelExecutedRequest::class)->group('INV-020');
+
+it('never restores a cancelled request', function () {
+    $request = ErasureRequest::factory()->cancelled()->create();
+
+    expect(fn () => $request->restore())->toThrow(CannotRestoreCancelledRequest::class)
+        ->and(fn () => ErasureRequest::withTrashed()->whereKey($request->id)->restore())->toThrow(CannotRestoreCancelledRequest::class)
+        ->and(fn () => ErasureRequest::withTrashed()->whereKey($request->id)->update(['deleted_at' => null]))->toThrow(CannotRestoreCancelledRequest::class)
+        ->and(ErasureRequest::withTrashed()->find($request->id)->trashed())->toBeTrue();
+})->group('INV-019', 'INV-051');
+
+it('does not reactivate a cancelled request by editing the attribute', function () {
+    $request = ErasureRequest::factory()->cancelled()->create();
+    $request->deleted_at = null;
+
+    $request->save();
+})->throws(CannotRestoreCancelledRequest::class)->group('INV-051');
+
+it('protects every immutable field', function (string $field, mixed $value) {
+    $request = ErasureRequest::factory()->create(['payload' => ['key' => 'id']]);
+
+    $request->{$field} = $value;
+
+    $request->save();
+})->with([
+    'connection' => ['connection', 'other'],
+    'container' => ['container', 'accounts'],
+    'model' => ['model', 'account'],
+    'record_id' => ['record_id', '99999999'],
+    'strategy' => ['strategy', 'delete'],
+    'payload' => ['payload', ['key' => 'uuid']],
+    'effective_at' => ['effective_at', '2030-01-01 00:00:00'],
+])->throws(ImmutableFieldException::class)->group('INV-050');
+
+it('protects immutable fields against mass updates', function () {
+    $request = ErasureRequest::factory()->create();
+
+    ErasureRequest::query()->whereKey($request->id)->update(['record_id' => 'x']);
+})->throws(ImmutableFieldException::class)->group('INV-050');
+
+it('lets state fields change', function () {
+    $request = ErasureRequest::factory()->create();
+    $at = CarbonImmutable::parse('2026-12-20 10:00:00', 'UTC');
+
+    $request->update(['executed_at' => $at, 'updated_at' => $at]);
+
+    expect($request->fresh()->executed_at->equalTo($at))->toBeTrue();
+});
+
+it('forbids mass delete', function () {
+    ErasureRequest::factory()->create();
+
+    ErasureRequest::query()->delete();
+})->throws(ForbiddenOperationException::class)->group('INV-085');
+
+it('forbids force delete outside package operations', function () {
+    $request = ErasureRequest::factory()->create();
+
+    expect(fn () => $request->forceDelete())->toThrow(ForbiddenOperationException::class)
+        ->and(fn () => ErasureRequest::query()->forceDelete())->toThrow(ForbiddenOperationException::class)
+        ->and(ErasureRequest::query()->count())->toBe(1);
+})->group('INV-048', 'INV-085', 'INV-095');
+
+it('allows force delete inside a package operation', function () {
+    $request = ErasureRequest::factory()->create();
+
+    ErasureRequest::withinPackageOperation(fn () => $request->forceDelete());
+
+    expect(ErasureRequest::withTrashed()->count())->toBe(0)
+        ->and(ErasureRequest::inPackageOperation())->toBeFalse();
+})->group('INV-095');
+
+it('leaves package operation mode even when the callback throws', function () {
+    try {
+        ErasureRequest::withinPackageOperation(fn () => throw new RuntimeException('boom'));
+    } catch (RuntimeException) {
+    }
+
+    expect(ErasureRequest::inPackageOperation())->toBeFalse();
+});

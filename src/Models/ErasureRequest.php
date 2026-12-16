@@ -12,6 +12,10 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Lenorix\LaravelDataErasure\Database\Factories\ErasureRequestFactory;
 use Lenorix\LaravelDataErasure\Enums\ErasureStrategy;
 use Lenorix\LaravelDataErasure\ErasureConfig;
+use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
+use Lenorix\LaravelDataErasure\Exceptions\CannotRestoreCancelledRequest;
+use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
+use Lenorix\LaravelDataErasure\Exceptions\ImmutableFieldException;
 use Lenorix\LaravelDataErasure\Models\Casts\UtcDateTime;
 
 /**
@@ -44,8 +48,133 @@ class ErasureRequest extends Model
      */
     public $timestamps = false;
 
+    /**
+     * Fields that define the request. They never change once registered.
+     *
+     * @var list<string>
+     */
+    public const IMMUTABLE_FIELDS = [
+        'id',
+        'connection',
+        'container',
+        'model',
+        'record_id',
+        'strategy',
+        'payload',
+        'effective_at',
+    ];
+
     /** @var list<string> */
     protected $guarded = [];
+
+    private static int $packageOperations = 0;
+
+    /**
+     * Runs a callback as an internal operation of the package (import, prune,
+     * cancellation). Only internal operations may physically remove requests
+     * or set state fields in ways the public API forbids.
+     *
+     * @template TReturn
+     *
+     * @param  callable(): TReturn  $callback
+     * @return TReturn
+     */
+    public static function withinPackageOperation(callable $callback): mixed
+    {
+        self::$packageOperations++;
+
+        try {
+            return $callback();
+        } finally {
+            self::$packageOperations--;
+        }
+    }
+
+    public static function inPackageOperation(): bool
+    {
+        return self::$packageOperations > 0;
+    }
+
+    protected static function booted(): void
+    {
+        static::saving(function (self $request): void {
+            $request->guardLifecycle();
+        });
+    }
+
+    /**
+     * Cancels the request if it has not been executed yet.
+     *
+     * Physical removal goes through forceDelete(), reserved for the retention policy.
+     */
+    public function delete()
+    {
+        if ($this->isForceDeleting()) {
+            if (! self::inPackageOperation()) {
+                throw ForbiddenOperationException::make('Force delete', 'Only the retention policy (erasure:prune) may remove requests physically.');
+            }
+
+            return parent::delete();
+        }
+
+        if (! $this->exists) {
+            return false;
+        }
+
+        if ($this->trashed()) {
+            return true;
+        }
+
+        if ($this->executed_at !== null) {
+            throw CannotCancelExecutedRequest::forRequest($this->id);
+        }
+
+        $this->cancelAt(CarbonImmutable::now('UTC'));
+
+        return true;
+    }
+
+    /**
+     * A cancelled request can never be reactivated.
+     */
+    public function restore(): never
+    {
+        throw CannotRestoreCancelledRequest::make();
+    }
+
+    /**
+     * Records the cancellation with explicit dates, as the journal does.
+     *
+     * @internal
+     */
+    public function cancelAt(CarbonImmutable $at): void
+    {
+        self::withinPackageOperation(function () use ($at): void {
+            $this->forceFill(['deleted_at' => $at, 'updated_at' => $at])->save();
+        });
+    }
+
+    public function newEloquentBuilder($query): ErasureRequestBuilder
+    {
+        return new ErasureRequestBuilder($query);
+    }
+
+    private function guardLifecycle(): void
+    {
+        if (! $this->exists || self::inPackageOperation()) {
+            return;
+        }
+
+        foreach (self::IMMUTABLE_FIELDS as $field) {
+            if ($this->isDirty($field)) {
+                throw ImmutableFieldException::forField($field);
+            }
+        }
+
+        if ($this->isDirty('deleted_at') && $this->getOriginal('deleted_at') !== null) {
+            throw CannotRestoreCancelledRequest::make();
+        }
+    }
 
     public function getTable(): string
     {
