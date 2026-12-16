@@ -139,6 +139,52 @@ php artisan erasure:replay --since=2026-12-01      # only requests not executed 
 
 Exit codes: errors (conflicts, invalid lines, failures) make the command fail; warnings do not.
 
+### Step by step
+
+The journal is a plain file (`storage/erasure/erasure-log.jsonl` by default). What matters is that **a copy of it survives whatever you restore**. Adapt these steps to your own backup setup.
+
+**A. You restore only the database; the journal file is untouched**
+
+```bash
+# 1. Restore the database backup (your own procedure).
+# 2. Bring the requests back from the journal:
+php artisan erasure:import storage/erasure/erasure-log.jsonl
+# 3. Apply them again to the restored data:
+php artisan erasure:replay
+```
+
+**B. You restore the database *and* the application files, so the journal goes back in time**
+
+Save the current journal *before* restoring anything, because the restore will overwrite it with an old one:
+
+```bash
+cp storage/erasure/erasure-log.jsonl /safe/erasure-log.jsonl     # before the restore
+# ... restore the database and the files ...
+php artisan erasure:import /safe/erasure-log.jsonl storage/erasure/erasure-log.jsonl
+php artisan erasure:replay
+```
+
+Import takes any number of sources, in any order, and writes what it learns to the current journal.
+
+**C. The journal is lost**
+
+Import the newest export and any older copy you still have:
+
+```bash
+php artisan erasure:import /safe/erasure-requests.jsonl /safe/older-copy.jsonl
+php artisan erasure:replay
+```
+
+Requests that exist only in lost copies cannot be recovered. That is why you export regularly (see below) and keep the copies somewhere a restore cannot reach.
+
+**After replay**
+
+- The commands exit with an error on conflicts, invalid lines or failed executions. Warnings (an old request with no known final state, an executed-and-cancelled one) do not fail them but are worth reading.
+- Pending or failed requests stay in the table (`Lenorix\LaravelDataErasure\Models\ErasureRequest`): `ErasureRequest::query()->whereNull('executed_at')->whereNull('deleted_at')->get()`. Listen to `ErasureFailed` to be told when an execution fails.
+- Replay applies the requests with `ErasureExecutionMode::Replay`, so your custom listeners can decide what to repeat (see above).
+
+Rehearse this once on a staging copy before you need it.
+
 ### Keep copies outside the reach of a restore
 
 ```bash
