@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lenorix\LaravelDataErasure;
 
+use Lenorix\LaravelDataErasure\Journal\Journal;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 
@@ -20,5 +21,6 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
     public function packageRegistered(): void
     {
         $this->app->singleton(ErasureConfig::class);
+        $this->app->bind(Journal::class);
     }
 }
