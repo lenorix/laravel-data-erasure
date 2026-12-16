@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Lenorix\LaravelDataErasure\Enums\ErasureStrategy;
+use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Events\ErasureRegistered;
@@ -77,7 +78,7 @@ it('does not erase anything nor persist before register() is called', function (
 
     expect(TestUser::query()->count())->toBe(1)
         ->and($user->fresh()->name)->toBe('Ana');
-})->group('INV-041');
+});
 
 it('defaults the effective date to now and honours an explicit one', function () {
     $now = LaravelDataErasure::table('users')->whereKey(1)->toRecord();
@@ -211,4 +212,14 @@ it('writes the journal before the database', function () {
     LaravelDataErasure::table('users')->whereKey(1)->register();
 
     expect($order)->toBe([['db', true]]);
+});
+
+it('refuses to persist a different request under an ULID that already exists', function () {
+    $first = LaravelDataErasure::table('users')->whereKey(1)->register();
+    $before = lineCount($this->journalDir.'/erasure-log.jsonl');
+    $other = ErasureRecord::fromArray(array_merge($first->record->toArray(), ['record_id' => '999']));
+
+    expect(fn () => LaravelDataErasure::persist($other))->toThrow(InvalidErasureRecordException::class)
+        ->and(lineCount($this->journalDir.'/erasure-log.jsonl'))->toBe($before)
+        ->and(ErasureRequest::withTrashed()->findOrFail($first->record->id)->record_id)->toBe($first->record->recordId);
 });

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lenorix\LaravelDataErasure\Recovery;
 
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Lenorix\LaravelDataErasure\Enums\ConflictType;
 use Lenorix\LaravelDataErasure\ErasureRecord;
@@ -45,6 +46,7 @@ final class Importer
         private readonly RetentionPolicy $retention,
         private readonly Dispatcher $events,
         private readonly RequestLock $lock,
+        private readonly Repository $config,
         private readonly int $bucketBytes = self::BUCKET_BYTES,
     ) {}
 
@@ -156,6 +158,15 @@ final class Importer
 
             $record = $line->record;
 
+            if ($this->config->get("database.connections.{$record->connection}") === null) {
+                if ($count) {
+                    $result->invalid++;
+                    $result->message("Invalid line {$line->number} in {$source['path']}: the connection [{$record->connection}] is not defined in the application.");
+                }
+
+                continue;
+            }
+
             if (crc32($record->id) % $buckets !== $bucket || isset($conflicted[$record->id])) {
                 continue;
             }
@@ -261,6 +272,13 @@ final class Importer
             ErasureRequest::query()->forceCreate($final->toModelAttributes());
             $result->inserted++;
             $changed = true;
+
+            $cutoff = $this->retention->cutoff();
+
+            if ($cutoff !== null && ! $final->isExecuted() && ! $final->isCancelled() && $final->createdAt <= $cutoff) {
+                $result->uncertain++;
+                $result->message("Request {$id} is older than the retention period and has no execution or cancellation: it is kept, but it is unknown whether it was executed or cancelled and then purged.");
+            }
         } elseif (! $final->equals($existing)) {
             ErasureRequest::withinPackageOperation(function () use ($row, $final): void {
                 $row?->forceFill([

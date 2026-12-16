@@ -75,6 +75,13 @@ class ErasureRequest extends Model
      * cancellation). Only internal operations may physically remove requests
      * or set state fields in ways the public API forbids.
      *
+     * It is public only because the package's own services live in other classes.
+     * It is not a security boundary: application code must not call it, since
+     * what it allows skips the journal. Like direct database access, that is a
+     * documented limit of the package.
+     *
+     * @internal
+     *
      * @template TReturn
      *
      * @param  callable(): TReturn  $callback

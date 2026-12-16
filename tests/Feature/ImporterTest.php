@@ -27,6 +27,7 @@ function importer(int $bucketBytes = Importer::BUCKET_BYTES): Importer
         app(RetentionPolicy::class),
         app('events'),
         app(RequestLock::class),
+        app('config'),
         $bucketBytes,
     );
 }
@@ -371,7 +372,7 @@ it('reports a request that is locked by another process as failed and keeps goin
     $a = pending(30);
     $b = pending(31);
     writeSource($this->source, [$a, $b]);
-    $importer = new Importer(app(Journal::class), app(Reconciler::class), app(RetentionPolicy::class), app('events'), new RequestLock(app('cache'), 0));
+    $importer = new Importer(app(Journal::class), app(Reconciler::class), app(RetentionPolicy::class), app('events'), new RequestLock(app('cache'), 0), app('config'));
     $held = Cache::getStore()->lock('laravel-data-erasure:request:'.$a->id, 30);
     $held->get();
 
@@ -409,4 +410,30 @@ it('ignores unknown fields such as a future hash', function () {
     file_put_contents($this->source, json_encode($record->toArray() + ['hash' => 'abc', 'future' => ['x' => 1]])."\n");
 
     expect(importer()->import([$this->source])->inserted)->toBe(1);
+});
+
+it('rejects lines whose connection is not defined in the application', function () {
+    $record = pending(40);
+    $unknown = ErasureRecord::fromArray(array_merge($record->toArray(), ['connection' => 'does-not-exist']));
+    writeSource($this->source, [$unknown]);
+
+    $result = importer()->import([$this->source]);
+
+    expect($result->invalid)->toBe(1)
+        ->and($result->inserted)->toBe(0)
+        ->and($result->hasErrors())->toBeTrue()
+        ->and(ErasureRequest::withTrashed()->count())->toBe(0);
+});
+
+it('keeps but warns about old requests without a known final state', function () {
+    $old = withState(pending(41), null, null, '2000-01-01', '2000-01-01');
+    $recent = pending(42);
+    writeSource($this->source, [$old, $recent]);
+
+    $result = importer()->import([$this->source]);
+
+    expect($result->inserted)->toBe(2)
+        ->and($result->uncertain)->toBe(1)
+        ->and($result->hasErrors())->toBeFalse()
+        ->and(implode("\n", $result->messages))->toContain($old->id);
 });

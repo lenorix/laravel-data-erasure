@@ -163,3 +163,28 @@ it('carries over lines it does not understand instead of discarding them', funct
 
     expect(file_get_contents($path))->toContain('"version":2')->and(lineCount($path))->toBe(2);
 })->group('INV-087');
+
+it('keeps the journal line and the row when the journal knows a newer execution than the table', function () {
+    $base = withState((new RandomRecords(80))->record(), null, null, '2000-01-01', '2000-01-01');
+    ErasureRequest::query()->forceCreate(withState($base, executed: '2001-01-01')->toModelAttributes());
+    // The journal write of a recent execution succeeded, the table write did not.
+    writeSource($this->journalDir.'/erasure-log.jsonl', [withState($base, executed: '2026-06-01')]);
+
+    $result = app(Pruner::class)->prune(false, CarbonImmutable::parse('2026-12-20', 'UTC'));
+
+    expect($this->journalLines())->toHaveCount(1)
+        ->and($this->journalLines()[0]['executed_at'])->toStartWith('2026-06-01')
+        ->and(ErasureRequest::withTrashed()->count())->toBe(1)
+        ->and($result->deleted)->toBe(0);
+})->group('INV-087', 'INV-090');
+
+it('keeps the only journal record of an execution while the table row is still pending', function () {
+    $base = withState((new RandomRecords(81))->record(), null, null, '2000-01-01', '2000-01-01');
+    ErasureRequest::query()->forceCreate($base->toModelAttributes());
+    writeSource($this->journalDir.'/erasure-log.jsonl', [withState($base, executed: '2001-01-01')]);
+
+    app(Pruner::class)->prune(false, CarbonImmutable::parse('2026-12-20', 'UTC'));
+
+    expect($this->journalLines())->toHaveCount(1)
+        ->and(ErasureRequest::withTrashed()->count())->toBe(1);
+})->group('INV-087');

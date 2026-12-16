@@ -41,6 +41,9 @@ final class ImportResult
     /** Executed-and-cancelled requests found (warnings). */
     public int $warnings = 0;
 
+    /** Old requests inserted without any known final state (warnings). */
+    public int $uncertain = 0;
+
     /** @var list<string> */
     public array $messages = [];
 
@@ -83,6 +86,7 @@ final class ImportResult
             'failed' => $this->failed,
             'journal_failures' => $this->journalFailures,
             'warnings' => $this->warnings,
+            'uncertain' => $this->uncertain,
         ];
     }
 }

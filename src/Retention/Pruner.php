@@ -14,6 +14,7 @@ use Lenorix\LaravelDataErasure\Journal\Compactor;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\Casts\UtcDateTime;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
+use Lenorix\LaravelDataErasure\Recovery\Reconciler;
 use Throwable;
 
 /**
@@ -34,12 +35,14 @@ final readonly class Pruner
         private Compactor $compactor,
         private ErasureConfig $config,
         private Dispatcher $events,
+        private Reconciler $reconciler,
     ) {}
 
     public function prune(bool $dryRun = false, ?CarbonImmutable $now = null): PruneResult
     {
         $result = new PruneResult;
         $result->dryRun = $dryRun;
+        $now ??= CarbonImmutable::now();
         $cutoff = $this->policy->cutoff($now);
 
         if ($cutoff === null) {
@@ -52,15 +55,30 @@ final readonly class Pruner
             return $result;
         }
 
-        $expired = function (ErasureRecord $folded) use ($now): bool {
-            // When the database holds the request, its verdict is the one that will be
-            // applied to the table, so the journal follows it: a line is dropped only if
-            // the row is going to be removed too, and kept otherwise.
+        // Requests whose journal line is kept although the table row looks expired: the
+        // journal knows something the row does not, so the row must not be removed either.
+        $retained = [];
+
+        $expired = function (ErasureRecord $folded) use ($now, &$retained): bool {
             $row = ErasureRequest::withTrashed()->find($folded->id);
 
-            return $row === null
-                ? $this->policy->isExpired($folded, $now)
-                : $this->policy->isExpired(ErasureRecord::fromModel($row), $now);
+            if ($row === null) {
+                return $this->policy->isExpired($folded, $now);
+            }
+
+            // A line is dropped only if the table row goes too (expired on its own) and the
+            // merge of both is also expired. Otherwise the journal keeps what only it knows.
+            $fromDatabase = ErasureRecord::fromModel($row);
+            $merged = $this->reconciler->merge($fromDatabase, $folded)->record;
+            $drop = $merged !== null
+                && $this->policy->isExpired($fromDatabase, $now)
+                && $this->policy->isExpired($merged, $now);
+
+            if (! $drop) {
+                $retained[$folded->id] = true;
+            }
+
+            return $drop;
         };
 
         foreach ($this->journal->destinations() as $destination) {
@@ -79,7 +97,7 @@ final readonly class Pruner
             return $result;
         }
 
-        $result->deleted = $this->deleteFromDatabase($cutoff);
+        $result->deleted = $this->deleteFromDatabase($cutoff, $retained);
 
         $this->events->dispatch(new ErasurePruned($result->deleted));
 
@@ -102,11 +120,14 @@ final readonly class Pruner
         });
     }
 
-    private function deleteFromDatabase(CarbonImmutable $cutoff): int
+    /**
+     * @param  array<string, true>  $retained
+     */
+    private function deleteFromDatabase(CarbonImmutable $cutoff, array $retained): int
     {
         $deleted = 0;
 
-        $ids = $this->eligible($cutoff)->pluck('id');
+        $ids = $this->eligible($cutoff)->pluck('id')->reject(fn ($id): bool => isset($retained[$id]));
 
         foreach ($ids->chunk(500) as $chunk) {
             $deleted += ErasureRequest::withinPackageOperation(

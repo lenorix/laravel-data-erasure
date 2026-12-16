@@ -9,6 +9,7 @@ use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Events\ErasureRegistered;
+use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
 use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
@@ -46,6 +47,8 @@ final readonly class Registrar
      */
     public function persist(ErasureRecord $record): PersistenceResult
     {
+        $this->assertSameIdentityAsStored($record);
+
         $append = $this->journal->append($record);
 
         $databaseError = null;
@@ -77,6 +80,23 @@ final readonly class Registrar
         }
 
         return $result;
+    }
+
+    /**
+     * Retrying with an ULID that already exists must be the same request: appending a
+     * different one to the journal would create an identity conflict on the next import.
+     */
+    private function assertSameIdentityAsStored(ErasureRecord $record): void
+    {
+        try {
+            $existing = ErasureRequest::withTrashed()->find($record->id);
+        } catch (Throwable) {
+            return; // The database is unavailable: persist() exists to survive that.
+        }
+
+        if ($existing !== null && ! ErasureRecord::fromModel($existing)->hasSameIdentityAs($record)) {
+            throw InvalidErasureRecordException::because("Request {$record->id} already exists with a different identity.");
+        }
     }
 
     private function storeInDatabase(ErasureRecord $record): void

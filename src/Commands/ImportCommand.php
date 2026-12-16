@@ -37,6 +37,10 @@ final class ImportCommand extends Command
             $this->warn("{$result->warnings} request(s) are executed and cancelled in different sources: the cancellation prevails.");
         }
 
+        if ($result->uncertain > 0) {
+            $this->warn("{$result->uncertain} old request(s) have no known final state: they were kept, but may have been executed or cancelled and purged. Replay will process them.");
+        }
+
         if ($result->changedAnything()) {
             $this->warn('Importing does not erase anything. Run "php artisan erasure:replay" to apply the recovered requests to the restored data.');
         }
