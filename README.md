@@ -76,7 +76,7 @@ Please review [our security policy](../../security/policy) on how to report secu
 
 ## Credits
 
-- [Jesus Hernandez](https://github.com/lenorix)
+- [Jesus Hernandez](https://github.com/jhg)
 - [All Contributors](../../contributors)
 
 ## License
