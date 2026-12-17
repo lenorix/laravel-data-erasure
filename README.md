@@ -26,10 +26,10 @@ After a restore you import the journal and **replay** the requests.
 ```bash
 composer require lenorix/laravel-data-erasure
 
-php artisan vendor:publish --tag="laravel-data-erasure-migrations"
+php artisan vendor:publish --tag="data-erasure-migrations"
 php artisan migrate
 
-php artisan vendor:publish --tag="laravel-data-erasure-config"
+php artisan vendor:publish --tag="data-erasure-config"
 ```
 
 Configuration (`config/data-erasure.php`):
