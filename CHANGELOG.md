@@ -5,6 +5,9 @@ All notable changes to `laravel-data-erasure` are documented here.
 ## 0.2.0 - 2026-12-17
 
 - **Behaviour change:** the operations of a batch now run in order, and one does not run while an earlier one of its batch is not executed. A failure, a lock held by another process or an execution that could not be recorded holds the rest of the batch until the next run, which tries that operation first. Before, the others still ran. `ExecutionSummary` has a new `waiting` count and `erasure:process` names the operation that holds each batch back.
+- `erasure:process` prints how many operations are waiting for an earlier one of their batch, and warns, naming the operation that holds each batch back. Waiting does not change the exit code: the operation that failed already does.
+- A batch held back by an operation that keeps failing cannot be cancelled once its cancellation margin has passed, so the way out is to fix the cause. A missing earlier operation (after a partial import or repair) cannot be detected, because a batch stores no size, and with `erasure:replay --connection` a sibling of another connection is outside the filter. Both are documented in the README.
+- README and the Laravel Boost skill describe the rule; the README no longer names a specific payment provider in its example.
 
 ## 0.1.1 - 2026-12-17
 
