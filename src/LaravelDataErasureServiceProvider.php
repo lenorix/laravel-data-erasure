@@ -59,7 +59,7 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $this->app->bind(Compactor::class, fn ($app) => new Compactor($app->make(Reconciler::class)));
         $this->app->bind(Pruner::class);
         $this->app->singleton(Reconciler::class);
-        $this->app->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache')));
+        $this->app->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache'), RequestLock::SECONDS_TO_WAIT, $app->make(ErasureConfig::class)->executionLockSeconds()));
         $this->app->singleton(Repairer::class);
         $this->app->singleton(ImportLock::class, fn ($app) => new ImportLock($app->make('cache')));
         $this->app->singleton(LaravelDataErasure::class);

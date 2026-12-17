@@ -13,4 +13,5 @@ First version:
 - Batches (`LaravelDataErasure::batch()`): several operations as one erasure, with progress (`executed` of `total`), all-or-nothing cancellation and pruning as a unit.
 - Retention, journal compaction and `erasure:prune`.
 - Cancellation writes the database first and the journal after the commit, and needs the database: it throws, writing nothing, when the database fails.
+- `execution.lock_seconds` (default 120): how long a request stays locked while it is executed; an execution that finishes after a cancellation slipped in is recorded next to it, with a warning.
 - Self-repair: `erasure:process` completes the side (database or journal) that a degraded write left without a request, looking only at recent changes.

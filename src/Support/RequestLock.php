@@ -21,7 +21,11 @@ final readonly class RequestLock
 
     public const SECONDS_TO_WAIT = 15;
 
-    public function __construct(private CacheFactory $cache, private int $secondsToWait = self::SECONDS_TO_WAIT) {}
+    public function __construct(
+        private CacheFactory $cache,
+        private int $secondsToWait = self::SECONDS_TO_WAIT,
+        private int $secondsToHold = self::SECONDS_TO_HOLD,
+    ) {}
 
     /**
      * @template TReturn
@@ -39,7 +43,7 @@ final readonly class RequestLock
             throw new ConcurrencyException('The cache driver does not support locks. Use database, redis or memcached.');
         }
 
-        $lock = $store->lock('laravel-data-erasure:request:'.strtolower($id), self::SECONDS_TO_HOLD);
+        $lock = $store->lock('laravel-data-erasure:request:'.strtolower($id), $this->secondsToHold);
 
         try {
             return $lock->block($this->secondsToWait, $callback);

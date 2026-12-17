@@ -48,6 +48,9 @@ return [
     'defaults' => [
         'effective_delay_days' => 7,     // delay before a request is executed when no date is given (0 = immediately)
     ],
+    'execution' => [
+        'lock_seconds' => 120,           // longer than your slowest strategy or listener
+    ],
     'batches' => [
         'cancel_margin_seconds' => 5,    // a batch cannot be cancelled this close to its effective date
     ],
@@ -128,7 +131,7 @@ Cancel a request that has not been executed yet:
 LaravelDataErasure::cancel($requestId);   // or $request->delete()
 ```
 
-A cancellation is final: there is no `restore()`. To erase again, register a new request.
+A cancellation is final: there is no `restore()`. If a strategy or listener runs longer than `execution.lock_seconds` (120), the lock of the request expires and a cancellation can slip in while it runs: the execution is then recorded next to the cancellation (which prevails for a replay) and `erasure:process` warns. Set that value above your slowest strategy. To erase again, register a new request.
 
 ## Erasing across several tables: batches
 

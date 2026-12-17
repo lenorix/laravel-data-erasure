@@ -63,6 +63,10 @@ final class ProcessCommand extends Command
             $command->error($failure);
         }
 
+        foreach ($summary->warnings as $warning) {
+            $command->warn($warning);
+        }
+
         return $summary->hasErrors() ? self::FAILURE : self::SUCCESS;
     }
 }

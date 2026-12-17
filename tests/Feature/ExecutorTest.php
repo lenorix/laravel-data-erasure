@@ -6,8 +6,10 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Lenorix\LaravelDataErasure\Enums\ErasureExecutionMode;
+use Lenorix\LaravelDataErasure\ErasureConfig;
 use Lenorix\LaravelDataErasure\Events\ErasureExecuted;
 use Lenorix\LaravelDataErasure\Events\ErasureFailed;
+use Lenorix\LaravelDataErasure\Exceptions\InvalidConfigurationException;
 use Lenorix\LaravelDataErasure\Execution\Executor;
 use Lenorix\LaravelDataErasure\Execution\StrategyResolver;
 use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
@@ -211,3 +213,33 @@ it('a strategy that cannot be resolved leaves the request pending', function () 
 
     expect($summary->failed)->toBe(1)->and($request->fresh()->executed_at)->toBeNull();
 })->group('INV-067');
+
+it('records an execution next to a cancellation that slipped in while the strategy ran, and says so', function () {
+    $request = due();
+    FakeStrategy::$onExecute = function () use ($request) {
+        // The lock expired while the strategy was running and a cancellation got in.
+        Cache::getStore()->lock('laravel-data-erasure:request:'.$request->id, 1)->forceRelease();
+        LaravelDataErasure::cancel($request->id);
+    };
+
+    $summary = executor()->process();
+    $row = ErasureRequest::withTrashed()->findOrFail($request->id);
+
+    expect($summary->executed)->toBe(1)->and($summary->warnings)->toHaveCount(1)
+        ->and($row->executed_at)->not->toBeNull()->and($row->deleted_at)->not->toBeNull();
+
+    $last = array_values(array_filter($this->journalLines(), fn ($l) => $l['id'] === $request->id));
+
+    expect(end($last)['executed_at'])->not->toBeNull()->and(end($last)['deleted_at'])->not->toBeNull();
+});
+
+it('holds the lock of a request for the configured number of seconds', function () {
+    config()->set('data-erasure.execution.lock_seconds', 600);
+
+    expect(app(ErasureConfig::class)->executionLockSeconds())->toBe(600);
+
+    config()->set('data-erasure.execution.lock_seconds', 5);
+
+    expect(fn () => app(ErasureConfig::class)->executionLockSeconds())
+        ->toThrow(InvalidConfigurationException::class);
+});

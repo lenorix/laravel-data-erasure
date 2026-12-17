@@ -25,6 +25,12 @@ return [
         'effective_delay_days' => 7,
     ],
 
+    'execution' => [
+        // Seconds a request stays locked while it is executed. It must be longer than the
+        // slowest strategy or listener: if the lock expires meanwhile, a cancellation can slip in.
+        'lock_seconds' => 120,
+    ],
+
     'batches' => [
         // A batch can be cancelled only until this many seconds before its effective
         // date, which leaves the executor no chance to start it while it is cancelled.

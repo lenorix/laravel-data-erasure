@@ -106,6 +106,20 @@ final readonly class ErasureConfig
     }
 
     /**
+     * Seconds a request stays locked while it is executed: longer than the slowest strategy.
+     */
+    public function executionLockSeconds(): int
+    {
+        $value = $this->config->get('data-erasure.execution.lock_seconds', 120);
+
+        if (! is_int($value) || $value < 30) {
+            throw new InvalidConfigurationException('data-erasure.execution.lock_seconds must be an integer of 30 or more.');
+        }
+
+        return $value;
+    }
+
+    /**
      * Days between the registration and the effective date when none is given.
      */
     public function defaultEffectiveDelayDays(): int

@@ -29,6 +29,13 @@ final class ExecutionSummary
     /** @var list<string> */
     public array $failures = [];
 
+    /**
+     * Things worth reading that do not fail the run.
+     *
+     * @var list<string>
+     */
+    public array $warnings = [];
+
     public function hasErrors(): bool
     {
         return $this->failed > 0;

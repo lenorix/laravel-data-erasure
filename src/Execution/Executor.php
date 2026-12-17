@@ -157,7 +157,7 @@ final readonly class Executor
             return;
         }
 
-        $result = $this->record($row, $record, $now);
+        $result = $this->record($row, $record, $now, $summary);
 
         if ($result->lost()) {
             $summary->failed++;
@@ -191,18 +191,32 @@ final readonly class Executor
     /**
      * Records the execution: journal first, then database, best effort.
      */
-    private function record(ErasureRequest $row, ErasureRecord $record, CarbonImmutable $now): PersistenceResult
+    private function record(ErasureRequest $row, ErasureRecord $record, CarbonImmutable $now, ExecutionSummary $summary): PersistenceResult
     {
+        // The strategy may have taken long: the request can have been cancelled meanwhile (the
+        // lock expired). The data is already erased, so the execution is recorded as it
+        // happened, next to the cancellation, which prevails for a replay.
+        $current = ErasureRequest::withTrashed()->find($row->id);
+        $deletedAt = $current?->deleted_at !== null ? ErasureRecord::fromModel($current)->deletedAt : $record->deletedAt;
+
+        if ($deletedAt !== null && $record->deletedAt === null) {
+            $summary->warnings[] = "{$row->id}: it was cancelled while it was being executed; both are recorded and the cancellation prevails. Raise data-erasure.execution.lock_seconds above the longest strategy.";
+        }
+
         $executedAt = $record->executedAt !== null && $record->executedAt->greaterThan($now) ? $record->executedAt : $now;
-        $updated = $record->withState($executedAt, $record->deletedAt, $record->createdAt, $now);
+        $updated = $record->withState($executedAt, $deletedAt, $record->createdAt, $now);
 
         $append = $this->journal->append($updated);
 
         $databaseError = null;
 
         try {
+            // On a fresh row under a row lock: never from the copy read before the strategy ran.
             ErasureRequest::withinPackageOperation(function () use ($row, $updated): void {
-                $row->forceFill(['executed_at' => $updated->executedAt, 'updated_at' => $updated->updatedAt])->save();
+                $row->getConnection()->transaction(function () use ($row, $updated): void {
+                    $fresh = ErasureRequest::withTrashed()->lockForUpdate()->find($row->id) ?? $row;
+                    $fresh->forceFill(['executed_at' => $updated->executedAt, 'updated_at' => $updated->updatedAt])->save();
+                });
             });
         } catch (Throwable $exception) {
             $databaseError = $exception;
