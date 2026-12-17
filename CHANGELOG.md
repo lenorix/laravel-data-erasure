@@ -2,7 +2,7 @@
 
 All notable changes to `laravel-data-erasure` are documented here.
 
-## Unreleased
+## 0.1.1 - 2026-12-17
 
 - README: the installation steps now use the real publish tags, `data-erasure-migrations` and `data-erasure-config` (the documented `laravel-data-erasure-*` tags published nothing). The README is also reorganised: self-repair sits next to the executor, and the import lock next to recovery.
 - A strategy class that the container resolves but that is not a `Strategy` now fails with `UnsupportedStrategyException`.
