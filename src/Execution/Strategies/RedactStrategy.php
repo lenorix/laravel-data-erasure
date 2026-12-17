@@ -22,6 +22,12 @@ final readonly class RedactStrategy extends QueryStrategy
             throw new UnsupportedStrategyException('A redact request has no columns.');
         }
 
-        $this->query($record)->update($columns);
+        $values = [];
+
+        foreach ($columns as $column => $value) {
+            $values[(string) $column] = $value;
+        }
+
+        $this->query($record)->update($values);
     }
 }

@@ -226,7 +226,9 @@ final readonly class Pruner
             ->pluck('group_id');
 
         foreach ($ids as $id) {
-            $blocked[(string) $id] = true;
+            if (is_string($id)) {
+                $blocked[$id] = true;
+            }
         }
 
         return $blocked;
@@ -296,7 +298,11 @@ final readonly class Pruner
         }
 
         return ErasureRequest::withinPackageOperation(
-            fn (): int => (int) $this->eligible($cutoff)->whereIn('id', $ids)->forceDelete(),
+            function () use ($cutoff, $ids): int {
+                $removed = $this->eligible($cutoff)->whereIn('id', $ids)->forceDelete();
+
+                return is_int($removed) ? $removed : 0;
+            },
         );
     }
 }
