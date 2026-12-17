@@ -112,7 +112,7 @@ LaravelDataErasure::model($user)->redact(['email' => null, 'phone' => null])->re
 
 `delete()`, `redact()` and `custom()` only choose the strategy. **Nothing is erased until the request is executed**, and without `effectiveAt()` that happens after `defaults.effective_delay_days` (7 days). The default strategy is `custom`, so forgetting to choose one never deletes a row.
 
-`register()` returns a `PersistenceResult`. Writing is best effort: the journal is written first, then the database, and one side failing does not discard the other. Check `$result->degraded()`; it throws `PersistenceFailedException` only if **both** failed. Retry a degraded registration, keeping its ULID, with `LaravelDataErasure::persist($result->record)`.
+`register()` returns a `PersistenceResult`. Writing is best effort: the journal is written first, then the database, and one side failing does not discard the other. Check `$result->degraded()`; it throws `PersistenceFailedException` only if **both** failed. Retry a degraded registration, keeping its ULID, with `LaravelDataErasure::persist($result->record)`. `persist()` only accepts a request as it was registered: one that carries an execution or a cancellation, or a new request for a batch that already exists, is refused.
 
 Cancel a request that has not been executed yet:
 

@@ -49,6 +49,7 @@ final readonly class Registrar
      */
     public function persist(ErasureRecord $record): PersistenceResult
     {
+        $this->assertRetryable($record);
         $this->assertSameIdentityAsStored($record);
 
         $connection = $this->connection();
@@ -171,6 +172,32 @@ final readonly class Registrar
     {
         foreach ($late->failures as $destination => $message) {
             $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+        }
+    }
+
+    /**
+     * Only a request as it was registered can be written again: never one that already
+     * carries an execution or a cancellation, nor a new member of a batch that exists.
+     */
+    private function assertRetryable(ErasureRecord $record): void
+    {
+        if ($record->executedAt !== null || $record->deletedAt !== null) {
+            throw InvalidErasureRecordException::because('Only a request as it was registered can be persisted: executions and cancellations are recorded by the package.');
+        }
+
+        if ($record->groupId === null) {
+            return;
+        }
+
+        try {
+            $known = ErasureRequest::withTrashed()->whereKey($record->id)->exists();
+            $batchExists = ErasureRequest::withTrashed()->where('group_id', $record->groupId)->exists();
+        } catch (Throwable) {
+            return; // The database is unavailable: persist() exists to survive that.
+        }
+
+        if (! $known && $batchExists) {
+            throw InvalidErasureRecordException::because("Batch {$record->groupId} is closed: it cannot get new requests.");
         }
     }
 
