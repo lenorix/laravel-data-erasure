@@ -9,6 +9,7 @@ use Lenorix\LaravelDataErasure\Commands\ImportCommand;
 use Lenorix\LaravelDataErasure\Commands\ProcessCommand;
 use Lenorix\LaravelDataErasure\Commands\PruneCommand;
 use Lenorix\LaravelDataErasure\Commands\ReplayCommand;
+use Lenorix\LaravelDataErasure\Commands\UnlockImportCommand;
 use Lenorix\LaravelDataErasure\Execution\Executor;
 use Lenorix\LaravelDataErasure\Execution\Strategies\CustomStrategy;
 use Lenorix\LaravelDataErasure\Execution\Strategies\DeleteStrategy;
@@ -34,7 +35,7 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $package
             ->name('laravel-data-erasure')
             ->hasConfigFile()
-            ->hasCommands([ProcessCommand::class, ReplayCommand::class, ImportCommand::class, ExportCommand::class, PruneCommand::class])
+            ->hasCommands([ProcessCommand::class, ReplayCommand::class, ImportCommand::class, ExportCommand::class, PruneCommand::class, UnlockImportCommand::class])
             ->hasMigration('create_erasure_requests_table');
     }
 

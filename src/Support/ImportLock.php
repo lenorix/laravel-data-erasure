@@ -68,6 +68,14 @@ final readonly class ImportLock
         return true;
     }
 
+    /**
+     * Releases the lock whoever holds it: for an import that was killed.
+     */
+    public function forceRelease(): void
+    {
+        $this->lock()->forceRelease();
+    }
+
     private function lock(): Lock
     {
         $store = $this->cache->store()->getStore();

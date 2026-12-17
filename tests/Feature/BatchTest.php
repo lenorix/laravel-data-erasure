@@ -660,3 +660,16 @@ it('prunes many requests with a number of queries that does not grow with each o
         ->and($queries)->toBeLessThan(60)
         ->and(ErasureRequest::withTrashed()->count())->toBe(0);
 });
+
+it('releases the import lock left by a killed import with erasure:import-unlock', function () {
+    $this->artisan('erasure:import-unlock')->expectsOutputToContain('nothing to release')->assertExitCode(0);
+
+    Cache::lock(ImportLock::KEY, 600)->get();
+    expect(app(ImportLock::class)->held())->toBeTrue();
+
+    $this->artisan('erasure:import-unlock')->expectsConfirmation('The import lock is held. Release it only if the import was killed, not if it is still running. Release it?', 'no')->assertExitCode(1);
+    expect(app(ImportLock::class)->held())->toBeTrue();
+
+    $this->artisan('erasure:import-unlock --force')->expectsOutputToContain('released')->assertExitCode(0);
+    expect(app(ImportLock::class)->held())->toBeFalse();
+});
