@@ -17,8 +17,10 @@ final class ImportCommand extends Command
 
     public function handle(Importer $importer): int
     {
-        /** @var list<string> $files */
-        $files = array_values(array_map('strval', (array) $this->argument('files')));
+        $files = array_values(array_filter(
+            (array) $this->argument('files'),
+            static fn (mixed $file): bool => is_string($file),
+        ));
 
         try {
             $result = $importer->import($files);

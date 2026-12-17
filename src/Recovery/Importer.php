@@ -223,7 +223,7 @@ final class Importer
             }
         }
 
-        return array_map('strval', array_keys($ids));
+        return array_map(static fn (int|string $id): string => (string) $id, array_keys($ids));
     }
 
     /**
