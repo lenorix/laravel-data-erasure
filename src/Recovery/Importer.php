@@ -269,7 +269,7 @@ final class Importer
         $changed = false;
 
         if ($existing === null) {
-            ErasureRequest::query()->forceCreate($final->toModelAttributes());
+            ErasureRequest::withinPackageOperation(fn () => ErasureRequest::query()->forceCreate($final->toModelAttributes()));
             $result->inserted++;
             $changed = true;
 

@@ -144,6 +144,7 @@ Each operation is an independent request (own ULID, own line in the journal); th
 - **Cancelling:** `LaravelDataErasure::batch($id)->cancel()` cancels the whole batch or nothing. It is refused once any operation was executed, and from `cancel_margin_seconds` (5 by default) before the effective date, so the executor can never be running it. Without `effectiveAt()` the batch becomes effective after `defaults.effective_delay_days` (7), which is the window to cancel it; with `effectiveAt(now())` there is none. One operation of a batch cannot be cancelled alone.
 - **Pruning:** a batch is forgotten as a unit, when all of its operations have expired.
 - Recovery needs nothing special: every operation carries its `group_id` in the journal.
+- **Limits to know.** The batch stores no size: `Complete` means "every request that exists was executed". A crash in the middle of the journal write, or an identity conflict on one request while importing, can leave a batch with fewer operations that still reads `Complete`; keep the number you registered if that matters to you. Do not register or cancel inside a database transaction of your own that may roll back: the journal cannot be rolled back, so a cancellation could be in the journal and not in the table until the next import. A batch reads `Cancelled` as soon as one request is cancelled, even if another one ran before: the cancellation prevails. Pause the scheduler while you import.
 
 ## Executing requests
 

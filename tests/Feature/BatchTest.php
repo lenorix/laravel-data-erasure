@@ -379,3 +379,150 @@ it('validates the default delay', function () {
 
     app(ErasureConfig::class)->defaultEffectiveDelayDays();
 })->throws(InvalidConfigurationException::class);
+
+/**
+ * Three requests of one old batch; $states gives the executed date (or null = pending) of each.
+ *
+ * @param  array{0: ?string, 1: ?string, 2: ?string}  $states
+ * @return list<ErasureRecord>
+ */
+function oldBatch(string $journalPath, array $states, bool $rowsInDatabase = true): array
+{
+    $result = registerBatch('2000-01-01');
+    $records = [];
+
+    foreach ($result->requestIds() as $index => $id) {
+        $row = ErasureRequest::query()->findOrFail($id);
+
+        if ($states[$index] !== null) {
+            ErasureRequest::withinPackageOperation(fn () => $row->forceFill(['executed_at' => $states[$index]])->save());
+        }
+
+        $records[] = ErasureRecord::fromModel($row->fresh());
+    }
+
+    return $records;
+}
+
+it('keeps a whole batch when a sibling is pending only in the journal', function () {
+    $records = oldBatch($this->journalDir, ['2000-01-02 00:00:00', '2000-01-02 00:00:00', null]);
+    // The third request lost its row (an old backup): the journal still says it is pending.
+    ErasureRequest::withinPackageOperation(fn () => ErasureRequest::withTrashed()->whereKey($records[2]->id)->forceDelete());
+    // And the journal knows the first two as executed.
+    writeSource($this->journalDir.'/erasure-log.jsonl', [
+        withState($records[0], '2000-01-02', null),
+        withState($records[1], '2000-01-02', null),
+        $records[2],
+    ]);
+    $now = CarbonImmutable::parse('2026-12-20', 'UTC');
+
+    $dry = app(Pruner::class)->prune(true, $now);
+    $real = app(Pruner::class)->prune(false, $now);
+
+    expect($dry->deleted)->toBe(0)->and($dry->journalRemoved)->toBe(0)
+        ->and($real->deleted)->toBe(0)->and($real->journalRemoved)->toBe(0)
+        ->and(ErasureRequest::query()->count())->toBe(2)
+        ->and($this->journalLines())->toHaveCount(3);
+});
+
+it('keeps a whole batch when the journal knows a later execution of one sibling', function () {
+    $records = oldBatch($this->journalDir, ['2000-01-02 00:00:00', '2000-01-02 00:00:00', '2000-01-02 00:00:00']);
+    writeSource($this->journalDir.'/erasure-log.jsonl', [
+        withState($records[0], '2000-01-02', null),
+        withState($records[1], '2000-01-02', null),
+        withState($records[2], '2026-06-01', null),
+    ]);
+
+    $real = app(Pruner::class)->prune(false, CarbonImmutable::parse('2026-12-20', 'UTC'));
+
+    expect($real->deleted)->toBe(0)->and($real->journalRemoved)->toBe(0)
+        ->and(ErasureRequest::query()->count())->toBe(3)
+        ->and($this->journalLines())->toHaveCount(3);
+});
+
+it('keeps a whole batch when a sibling is pending in the database, though its rows have no journal line', function () {
+    oldBatch($this->journalDir, ['2000-01-02 00:00:00', '2000-01-02 00:00:00', null]);
+    unlink($this->journalDir.'/erasure-log.jsonl');
+
+    $real = app(Pruner::class)->prune(false, CarbonImmutable::parse('2026-12-20', 'UTC'));
+
+    expect($real->deleted)->toBe(0)->and(ErasureRequest::query()->count())->toBe(3);
+});
+
+it('removes a batch whose every request is expired, from the database and the journal', function () {
+    $records = oldBatch($this->journalDir, ['2000-01-02 00:00:00', '2000-01-02 00:00:00', '2000-01-02 00:00:00']);
+    $now = CarbonImmutable::parse('2026-12-20', 'UTC');
+
+    $dry = app(Pruner::class)->prune(true, $now);
+    $real = app(Pruner::class)->prune(false, $now);
+
+    expect($dry->deleted)->toBe(3)->and($real->deleted)->toBe(3)
+        ->and($dry->journalRemoved)->toBe($real->journalRemoved)
+        ->and(ErasureRequest::withTrashed()->count())->toBe(0)
+        ->and(count($records))->toBe(3);
+});
+
+it('does not remove a request one day early around 29 February', function () {
+    config()->set('data-erasure.retention.years', 1);
+    $row = ErasureRequest::factory()->create(['executed_at' => '2027-03-01 00:00:00', 'created_at' => '2027-01-01 00:00:00', 'updated_at' => '2027-03-01 00:00:00']);
+
+    $early = app(Pruner::class)->prune(false, CarbonImmutable::parse('2028-02-29 00:00:00', 'UTC'));
+
+    expect($early->deleted)->toBe(0)->and(ErasureRequest::query()->whereKey($row->id)->exists())->toBeTrue();
+
+    $due = app(Pruner::class)->prune(false, CarbonImmutable::parse('2028-03-01 00:00:00', 'UTC'));
+
+    expect($due->deleted)->toBe(1);
+});
+
+it('keeps the journal and the database consistent when a listener throws after a cancellation', function () {
+    $result = registerBatch('+1 hour');
+    Event::listen(ErasureCancelled::class, fn () => throw new RuntimeException('listener failed'));
+
+    expect(fn () => LaravelDataErasure::batch($result->id)->cancel())->toThrow(RuntimeException::class);
+
+    expect(ErasureRequest::withTrashed()->where('group_id', $result->id)->whereNotNull('deleted_at')->count())->toBe(3)
+        ->and(array_filter(array_column($this->journalLines(), 'deleted_at')))->toHaveCount(3);
+
+    app(Executor::class)->process(CarbonImmutable::now('UTC')->addDay());
+
+    expect(FakeStrategy::$calls)->toBe([]);
+});
+
+it('keeps the journal and the database consistent when a listener throws after a single cancellation', function () {
+    $id = LaravelDataErasure::table('users')->whereKey(1)->register()->record->id;
+    Event::listen(ErasureCancelled::class, fn () => throw new RuntimeException('listener failed'));
+
+    expect(fn () => LaravelDataErasure::cancel($id))->toThrow(RuntimeException::class)
+        ->and(ErasureRequest::withTrashed()->findOrFail($id)->trashed())->toBeTrue();
+});
+
+it('does not let a request be added to a batch that already exists', function () {
+    $result = registerBatch();
+
+    expect(fn () => ErasureRequest::factory()->create(['group_id' => $result->id]))->toThrow(ForbiddenOperationException::class)
+        ->and(ErasureRequest::withTrashed()->where('group_id', $result->id)->count())->toBe(3);
+});
+
+it('refuses to register the same batch builder twice', function () {
+    $builder = LaravelDataErasure::batch()->add(fn ($e) => $e->table('orders')->whereKey(1, 'user_id')->delete());
+    $builder->register();
+
+    $builder->register();
+})->throws(InvalidErasureRecordException::class);
+
+it('reports a batch as cancelled even when some request of it had already run', function () {
+    $result = registerBatch();
+    $ids = $result->requestIds();
+    ErasureRequest::withinPackageOperation(function () use ($ids) {
+        ErasureRequest::query()->findOrFail($ids[0])->forceFill(['executed_at' => now()])->save();
+        ErasureRequest::query()->findOrFail($ids[1])->cancelAt(CarbonImmutable::now('UTC'));
+    });
+
+    $status = LaravelDataErasure::batch($result->id)->status();
+
+    expect($status->state)->toBe(BatchState::Cancelled)
+        ->and($status->executed)->toBe(1)
+        ->and($status->cancelled)->toBe(1)
+        ->and($status->pending)->toBe(1);
+});

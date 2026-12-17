@@ -157,6 +157,6 @@ final readonly class Registrar
             return;
         }
 
-        ErasureRequest::query()->forceCreate($record->toModelAttributes());
+        ErasureRequest::withinPackageOperation(fn () => ErasureRequest::query()->forceCreate($record->toModelAttributes()));
     }
 }

@@ -55,33 +55,42 @@ final readonly class Pruner
         // journal knows something the row does not, so the row must not be removed either.
         $retained = [];
 
-        // A batch is forgotten as a unit: while any of its requests is not expired, none is.
+        // Whether one request could be forgotten on its own: its table row is expired and so
+        // is the merge of the row and the journal, which may know a later execution.
+        $droppableAlone = function (ErasureRecord $folded) use ($now): bool {
+            $row = ErasureRequest::withTrashed()->find($folded->id);
+
+            if ($row === null) {
+                return $this->policy->isExpired($folded, $now);
+            }
+
+            $fromDatabase = ErasureRecord::fromModel($row);
+            $merged = $this->reconciler->merge($fromDatabase, $folded)->record;
+
+            return $merged !== null
+                && $this->policy->isExpired($fromDatabase, $now)
+                && $this->policy->isExpired($merged, $now);
+        };
+
+        // A batch is forgotten as a unit: while any of its requests, in the table or only
+        // in a journal, is not expired, none is. true = blocked.
         $groups = [];
         $blocked = function (?string $groupId) use ($cutoff, &$groups): bool {
             return $groupId !== null && ($groups[$groupId] ??= $this->groupBlocked($groupId, $cutoff));
         };
 
-        $expired = function (ErasureRecord $folded) use ($now, &$retained, $blocked): bool {
-            $row = ErasureRequest::withTrashed()->find($folded->id);
-
-            if ($row === null) {
-                $drop = $this->policy->isExpired($folded, $now) && ! $blocked($folded->groupId);
-
-                if (! $drop) {
-                    $retained[$folded->id] = true;
-                }
-
-                return $drop;
+        // The verdict of every batch is known before any line is dropped, so it cannot
+        // depend on the order of the journal.
+        $scan = function (ErasureRecord $folded) use ($droppableAlone, &$groups): bool {
+            if ($folded->groupId !== null && ! $droppableAlone($folded)) {
+                $groups[$folded->groupId] = true;
             }
 
-            // A line is dropped only if the table row goes too (expired on its own) and the
-            // merge of both is also expired. Otherwise the journal keeps what only it knows.
-            $fromDatabase = ErasureRecord::fromModel($row);
-            $merged = $this->reconciler->merge($fromDatabase, $folded)->record;
-            $drop = $merged !== null
-                && $this->policy->isExpired($fromDatabase, $now)
-                && $this->policy->isExpired($merged, $now)
-                && ! $blocked($folded->groupId);
+            return false;
+        };
+
+        $expired = function (ErasureRecord $folded) use ($droppableAlone, &$retained, $blocked): bool {
+            $drop = $droppableAlone($folded) && ! $blocked($folded->groupId);
 
             if (! $drop) {
                 $retained[$folded->id] = true;
@@ -92,13 +101,23 @@ final readonly class Pruner
 
         foreach ($this->journal->destinations() as $destination) {
             try {
-                $compacted = $dryRun
-                    ? $this->compactor->preview($destination, $expired)
-                    : $this->compactor->compact($destination, $expired, $this->config->fsync());
-                $result->journalRemoved += $compacted->expired;
-                $result->journalsCompacted++;
+                $this->compactor->preview($destination, $scan);
             } catch (Throwable $exception) {
-                $result->errors[] = "Journal [{$destination->path}] was not compacted: {$exception->getMessage()}";
+                $result->errors[] = "Journal [{$destination->path}] was not read: {$exception->getMessage()}";
+            }
+        }
+
+        if (! $result->hasErrors()) {
+            foreach ($this->journal->destinations() as $destination) {
+                try {
+                    $compacted = $dryRun
+                        ? $this->compactor->preview($destination, $expired)
+                        : $this->compactor->compact($destination, $expired, $this->config->fsync());
+                    $result->journalRemoved += $compacted->expired;
+                    $result->journalsCompacted++;
+                } catch (Throwable $exception) {
+                    $result->errors[] = "Journal [{$destination->path}] was not compacted: {$exception->getMessage()}";
+                }
             }
         }
 
@@ -110,15 +129,11 @@ final readonly class Pruner
             return $result;
         }
 
-        $ids = $this->deletableIds($cutoff, $retained, $blocked);
+        $result->deleted = $this->removeFromDatabase($cutoff, $retained, $blocked, $dryRun);
 
         if ($dryRun) {
-            $result->deleted = count($ids);
-
             return $result;
         }
-
-        $result->deleted = $this->deleteFromDatabase($cutoff, $ids);
 
         $this->events->dispatch(new ErasurePruned($result->deleted));
 
@@ -153,39 +168,45 @@ final readonly class Pruner
     }
 
     /**
-     * The rows that go: expired, not retained for what only the journal knows,
-     * and not part of a batch that still has requests to keep.
+     * Removes (or, in a dry run, counts) the rows that go: expired, not retained for
+     * what only the journal knows, and not part of a batch that still has requests to keep.
+     * It walks the table in pages, so memory does not grow with the number of rows.
      *
      * @param  array<string, true>  $retained
      * @param  callable(?string): bool  $blocked
-     * @return list<string>
      */
-    private function deletableIds(CarbonImmutable $cutoff, array $retained, callable $blocked): array
+    private function removeFromDatabase(CarbonImmutable $cutoff, array $retained, callable $blocked, bool $dryRun): int
     {
-        $ids = [];
+        $count = 0;
+        $chunk = [];
 
-        foreach ($this->eligible($cutoff)->pluck('group_id', 'id') as $id => $groupId) {
-            if (! isset($retained[$id]) && ! $blocked($groupId)) {
-                $ids[] = (string) $id;
+        foreach ($this->eligible($cutoff)->select(['id', 'group_id'])->lazyById(500, 'id') as $row) {
+            if (isset($retained[$row->id]) || $blocked($row->group_id)) {
+                continue;
+            }
+
+            $chunk[] = $row->id;
+
+            if (count($chunk) === 500) {
+                $count += $this->removeChunk($cutoff, $chunk, $dryRun);
+                $chunk = [];
             }
         }
 
-        return $ids;
+        return $chunk === [] ? $count : $count + $this->removeChunk($cutoff, $chunk, $dryRun);
     }
 
     /**
      * @param  list<string>  $ids
      */
-    private function deleteFromDatabase(CarbonImmutable $cutoff, array $ids): int
+    private function removeChunk(CarbonImmutable $cutoff, array $ids, bool $dryRun): int
     {
-        $deleted = 0;
-
-        foreach (array_chunk($ids, 500) as $chunk) {
-            $deleted += ErasureRequest::withinPackageOperation(
-                fn (): int => (int) $this->eligible($cutoff)->whereIn('id', $chunk)->forceDelete(),
-            );
+        if ($dryRun) {
+            return count($ids);
         }
 
-        return $deleted;
+        return ErasureRequest::withinPackageOperation(
+            fn (): int => (int) $this->eligible($cutoff)->whereIn('id', $ids)->forceDelete(),
+        );
     }
 }

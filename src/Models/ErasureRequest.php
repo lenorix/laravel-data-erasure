@@ -110,6 +110,10 @@ class ErasureRequest extends Model
         static::saving(function (self $request): void {
             $request->guardLifecycle();
         });
+
+        static::creating(function (self $request): void {
+            $request->guardBatchMembership();
+        });
     }
 
     /**
@@ -176,6 +180,20 @@ class ErasureRequest extends Model
     public function newEloquentBuilder($query): ErasureRequestBuilder
     {
         return new ErasureRequestBuilder($query);
+    }
+
+    /**
+     * A batch is closed once registered: no request can be added to it afterwards.
+     */
+    private function guardBatchMembership(): void
+    {
+        if ($this->group_id === null || self::inPackageOperation()) {
+            return;
+        }
+
+        if (static::withTrashed()->where('group_id', $this->group_id)->exists()) {
+            throw ForbiddenOperationException::make('Adding a request to an existing batch', 'Register a new batch instead.');
+        }
     }
 
     private function guardLifecycle(): void

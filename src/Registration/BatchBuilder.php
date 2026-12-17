@@ -29,6 +29,8 @@ final class BatchBuilder
 
     private ?CarbonImmutable $effectiveAt = null;
 
+    private bool $registered = false;
+
     public function __construct(
         private readonly LaravelDataErasure $erasure,
         private readonly Registrar $registrar,
@@ -74,6 +76,10 @@ final class BatchBuilder
      */
     public function register(): BatchResult
     {
+        if ($this->registered) {
+            throw InvalidErasureRecordException::because('This batch was already registered: start another one with LaravelDataErasure::batch().');
+        }
+
         if ($this->operations === []) {
             throw InvalidErasureRecordException::because('A batch needs at least one operation.');
         }
@@ -87,6 +93,9 @@ final class BatchBuilder
             $records[] = $operation->toBatchRecord($groupId, $effectiveAt);
         }
 
-        return $this->registrar->registerBatch($groupId, $records);
+        $result = $this->registrar->registerBatch($groupId, $records);
+        $this->registered = true;
+
+        return $result;
     }
 }

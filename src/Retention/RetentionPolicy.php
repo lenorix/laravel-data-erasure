@@ -65,6 +65,6 @@ final readonly class RetentionPolicy
     {
         $years = $this->config->retentionYears();
 
-        return $years === null ? null : ($now ?? CarbonImmutable::now('UTC'))->subYears($years)->setMicrosecond(0);
+        return $years === null ? null : ($now ?? CarbonImmutable::now('UTC'))->subYearsNoOverflow($years)->setMicrosecond(0);
     }
 }
