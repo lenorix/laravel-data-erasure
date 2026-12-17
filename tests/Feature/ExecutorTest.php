@@ -8,7 +8,6 @@ use Illuminate\Support\Facades\Event;
 use Lenorix\LaravelDataErasure\Enums\ErasureExecutionMode;
 use Lenorix\LaravelDataErasure\Events\ErasureExecuted;
 use Lenorix\LaravelDataErasure\Events\ErasureFailed;
-use Lenorix\LaravelDataErasure\Exceptions\RequestNotFoundException;
 use Lenorix\LaravelDataErasure\Execution\Executor;
 use Lenorix\LaravelDataErasure\Execution\StrategyResolver;
 use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
@@ -77,7 +76,6 @@ it('never executes cancelled requests, in normal or replay mode', function () {
 
     expect(executor()->process()->executed)->toBe(0)
         ->and(executor()->replay()->executed)->toBe(0)
-        ->and(executor()->execute($request->id)->skipped)->toBe(1)
         ->and(FakeStrategy::$calls)->toBe([]);
 })->group('INV-018', 'INV-034');
 
@@ -146,29 +144,28 @@ it('replay with since only takes pending requests or those executed at or after 
     expect(array_column(FakeStrategy::$calls, 0))->toContain($recent->id, $pending->id)->not->toContain($old->id);
 });
 
-it('executes one request explicitly with the same conditions', function () {
+it('executes a due request once and leaves a future one alone', function () {
     $request = due();
-    $future = due(['effective_at' => now()->addDay()]);
+    due(['effective_at' => now()->addDay()]);
 
-    expect(executor()->execute($request->id)->executed)->toBe(1)
-        ->and(executor()->execute($future->id)->skipped)->toBe(1)
-        ->and(executor()->execute($request->id)->skipped)->toBe(1)
-        ->and(FakeStrategy::$calls)->toHaveCount(1);
+    expect(executor()->process()->executed)->toBe(1)
+        ->and(executor()->process()->executed)->toBe(0)
+        ->and(FakeStrategy::$calls)->toHaveCount(1)
+        ->and(FakeStrategy::$calls[0][0])->toBe($request->id);
 });
 
-it('reports an unknown request on explicit execution', function () {
-    executor()->execute('01j9zk3m4n5p6q7r8s9t0v1w2x');
-})->throws(RequestNotFoundException::class);
-
 it('does not apply a request that was cancelled while it waited for its turn', function () {
-    $request = due();
-    FakeStrategy::$onExecute = null;
+    $first = due();
+    $second = due();
 
-    // Cancelled between selection and execution: the check under the lock sees it.
-    $selected = ErasureRequest::query()->find($request->id);
-    LaravelDataErasure::cancel($request->id);
+    // The second is already selected when the first one runs and cancels it:
+    // the check under the lock sees the cancellation.
+    FakeStrategy::$onExecute = fn () => LaravelDataErasure::cancel($second->id);
 
-    expect(executor()->execute($selected->id)->skipped)->toBe(1)->and(FakeStrategy::$calls)->toBe([]);
+    $summary = executor()->process();
+
+    expect($summary->executed)->toBe(1)->and($summary->skipped)->toBe(1)
+        ->and(array_column(FakeStrategy::$calls, 0))->toBe([$first->id]);
 })->group('INV-023');
 
 it('skips a request another process is working on', function () {

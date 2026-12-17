@@ -14,7 +14,6 @@ use Lenorix\LaravelDataErasure\Events\ErasureFailed;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Exceptions\ConcurrencyException;
-use Lenorix\LaravelDataErasure\Exceptions\RequestNotFoundException;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\Casts\UtcDateTime;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
@@ -58,31 +57,6 @@ final readonly class Executor
     public function replay(?string $connection = null, ?CarbonImmutable $since = null, ?CarbonImmutable $now = null): ExecutionSummary
     {
         return $this->run(ErasureExecutionMode::Replay, $connection, $since, $now);
-    }
-
-    /**
-     * Executes one request now, with the same conditions as the scheduled processing.
-     *
-     * @throws RequestNotFoundException
-     */
-    public function execute(string $id, ?CarbonImmutable $now = null): ExecutionSummary
-    {
-        $summary = new ExecutionSummary;
-        $id = strtolower($id);
-
-        if (ErasureRequest::withTrashed()->whereKey($id)->doesntExist()) {
-            throw RequestNotFoundException::forId($id);
-        }
-
-        if ($this->importLock->held()) {
-            $summary->paused = true;
-
-            return $summary;
-        }
-
-        $this->attempt($id, ErasureExecutionMode::Normal, null, null, $now ?? $this->now(), $summary);
-
-        return $summary;
     }
 
     private function run(ErasureExecutionMode $mode, ?string $connection, ?CarbonImmutable $since, ?CarbonImmutable $now): ExecutionSummary

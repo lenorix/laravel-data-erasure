@@ -608,12 +608,10 @@ it('pauses execution, replay and pruning while an import runs, and resumes after
 
     $processed = app(Executor::class)->process();
     $replayed = app(Executor::class)->replay();
-    $explicit = app(Executor::class)->execute(ErasureRequest::query()->firstOrFail()->id);
     $pruned = app(Pruner::class)->prune();
 
     expect($processed->paused)->toBeTrue()->and($processed->examined)->toBe(0)
         ->and($replayed->paused)->toBeTrue()
-        ->and($explicit->paused)->toBeTrue()
         ->and($pruned->paused)->toBeTrue()
         ->and(FakeStrategy::$calls)->toBe([]);
 
