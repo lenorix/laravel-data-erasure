@@ -186,7 +186,7 @@ final class Repairer
             $final = $this->mergedState($existing, $folds, $id);
 
             if ($final === null) {
-                $result->failed++;
+                $result->conflicts++;
                 $result->messages[] = "Request {$id} has different identities in the database and the journal: it is not repaired. Check it with erasure:import.";
 
                 continue;

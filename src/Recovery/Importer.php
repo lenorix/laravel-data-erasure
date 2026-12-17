@@ -75,8 +75,10 @@ final class Importer
 
         /** @var array<string, true> $conflicted */
         $conflicted = [];
+        $processed = 0;
 
         for ($bucket = 0; $bucket < $buckets; $bucket++) {
+            $this->importLock->renew();
             $folds = [];
 
             foreach ($sources as $index => $source) {
@@ -89,6 +91,10 @@ final class Importer
                 }
 
                 $this->processOne($id, $folds, $sources, $destinations, $result, $conflicted);
+
+                if (++$processed % 500 === 0) {
+                    $this->importLock->renew();
+                }
             }
         }
 

@@ -21,7 +21,7 @@ use Lenorix\LaravelDataErasure\Exceptions\ConcurrencyException;
  * The lock expires by itself after SECONDS_TO_HOLD, so an import killed
  * halfway does not pause the package for ever.
  */
-final readonly class ImportLock
+final class ImportLock
 {
     public const KEY = 'laravel-data-erasure:import';
 
@@ -30,7 +30,9 @@ final readonly class ImportLock
 
     public const SECONDS_TO_HOLD = 7200;
 
-    public function __construct(private CacheFactory $cache) {}
+    private ?Lock $current = null;
+
+    public function __construct(private readonly CacheFactory $cache) {}
 
     /**
      * @template TReturn
@@ -49,12 +51,35 @@ final readonly class ImportLock
         }
 
         $this->cache->store()->put(self::MARKER, true, self::SECONDS_TO_HOLD);
+        $this->current = $lock;
 
         try {
             return $callback();
         } finally {
+            $this->current = null;
             $this->cache->store()->forget(self::MARKER);
             $lock->release();
+        }
+    }
+
+    /**
+     * Extends the hold of a running import: a long one must not outlive the lock.
+     * Called as the import makes progress; it does nothing outside one.
+     */
+    public function renew(): void
+    {
+        if ($this->current === null) {
+            return;
+        }
+
+        $this->cache->store()->put(self::MARKER, true, self::SECONDS_TO_HOLD);
+
+        try {
+            if ($this->current instanceof \Illuminate\Cache\Lock) {
+                $this->current->refresh(self::SECONDS_TO_HOLD);
+            }
+        } catch (\Throwable) {
+            // A driver that cannot refresh keeps the original hold.
         }
     }
 

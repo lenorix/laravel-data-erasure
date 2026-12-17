@@ -72,9 +72,9 @@ Schedule::command('erasure:prune')->daily()->withoutOverlapping();
 
 ### Self-repair
 
-Registering writes the journal and the database, and one side can fail while the other succeeds (`$result->degraded()`). You do not have to retry anything: after executing, `erasure:process` compares both sides and completes the one that lacks a request, keeping its ULID. It does so on the next turn when a write was left degraded, and every 5 minutes as a safety net; otherwise it costs a read of the cache.
+Registering writes the journal and the database, and one side can fail while the other succeeds (`$result->degraded()`). You do not have to retry anything: before executing, `erasure:process` compares both sides and completes the one that lacks a request, keeping its ULID. It does so on the next turn when a write was left degraded, and every 5 minutes as a safety net; otherwise it costs a read of the cache. It goes first so that a cancellation which reached the journal but not the database is applied before the request could be executed. If the repair cannot finish, that run executes nothing and exits with an error, so you notice it; the next run tries again.
 
-It only looks at what changed recently. The window starts where the last pass that finished without problems started (2 minutes earlier, for safety), so after a long outage it widens by itself; with no memory of a previous pass it looks 24 hours back. It writes at most 500 requests per pass and goes on in the next one. It needs the cache you already use for locks; it does nothing while an import runs, and a request that is different in the database and in the journal is reported, never overwritten (use `erasure:import`). The journal is appended in time order, so the pass reads only its end: its cost does not grow with the size of the file.
+It only looks at what changed recently. The window starts where the last pass that finished without problems started (2 minutes earlier, for safety), so after a long outage it widens by itself; with no memory of a previous pass it looks 24 hours back. It writes at most 500 requests per pass and goes on in the next one. It needs the cache you already use for locks; it does nothing while an import runs, and a request that is different in the database and in the journal is reported, never overwritten (use `erasure:import`). For a check of everything, not only what is recent, run `erasure:import` on your own journal. The journal is appended in time order, so the pass reads only its end: its cost does not grow with the size of the file.
 
 **2. Register the request where the user asks for the deletion:**
 
@@ -198,6 +198,11 @@ php artisan erasure:import /safe/erasure-log.jsonl /safe/older-log.jsonl
 php artisan erasure:replay
 php artisan erasure:replay --connection=mysql      # only data of one connection
 php artisan erasure:replay --since=2026-12-01      # only requests not executed or executed since the backup date
+```
+
+`--since` is an optimization: it trusts the date you give and skips what was executed before it. When in doubt, or for a disaster recovery, run `erasure:replay` without a filter: replay is safe to repeat.
+
+```bash
 ```
 
 - Import reconciles any number of sources with the table: it never deletes requests, never reactivates a cancelled one, never lowers `executed_at`, and gives the same result in any order. New information is also written to your current journal.

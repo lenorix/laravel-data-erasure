@@ -27,6 +27,9 @@ final class RepairResult
     /** The pass stopped at its limit of writes; the next pass goes on. */
     public bool $capped = false;
 
+    /** Requests whose identity differs between the database and the journal: reported, never touched. */
+    public int $conflicts = 0;
+
     /** @var list<string> */
     public array $messages = [];
 

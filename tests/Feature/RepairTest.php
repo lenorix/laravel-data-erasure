@@ -11,6 +11,7 @@ use Lenorix\LaravelDataErasure\Journal\JournalReader;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Recovery\Repairer;
 use Lenorix\LaravelDataErasure\Support\ImportLock;
+use Lenorix\LaravelDataErasure\Tests\Support\FakeStrategy;
 
 function repairer(): Repairer
 {
@@ -49,7 +50,7 @@ it('completes the database from the journal after a degraded registration, keepi
     expect($result->database)->toBe(1)->and($result->journal)->toBe(0)->and($result->complete())->toBeTrue()
         ->and(ErasureRequest::query()->sole()->id)->toBe($id)
         ->and($this->journalLines())->toHaveCount(1);
-});
+})->group('INV-060');
 
 it('completes the journal from the database after a degraded registration', function () {
     $id = registerWithJournalDown(config('data-erasure.journal.path') ? dirname((string) config('data-erasure.journal.path')) : '');
@@ -96,7 +97,9 @@ it('is due when a write was left degraded, and then runs on its own turn', funct
 
     expect(repairer()->due())->toBeFalse();
 
-    registerWithDatabaseDown();
+    Schema::rename('erasure_requests', 'erasure_requests_off');
+    LaravelDataErasure::table('users')->whereKey('9')->effectiveAt(now()->addDay())->register();
+    Schema::rename('erasure_requests_off', 'erasure_requests');
 
     expect(repairer()->due())->toBeTrue();
 
@@ -197,7 +200,8 @@ it('does not repair a request whose identity differs between the database and th
 
     $result = repairer()->repair();
 
-    expect($result->failed)->toBe(1)->and(ErasureRequest::withTrashed()->findOrFail($id)->record_id)->toBe('12345');
+    expect($result->conflicts)->toBe(1)->and($result->failed)->toBe(0)->and($result->complete())->toBeTrue()
+        ->and(ErasureRequest::withTrashed()->findOrFail($id)->record_id)->toBe('12345');
 });
 
 it('finds where the recent part of a journal starts, however big the file is', function () {
@@ -234,3 +238,49 @@ it('finds where the recent part of a journal starts, however big the file is', f
     file_put_contents($path, '');
     expect($reader->offsetOfRecent(fn ($r) => true))->toBe(0);
 });
+
+it('repairs before executing: a cancellation that only reached the journal stops the execution', function () {
+    $result = LaravelDataErasure::table('users')->whereKey('3')->effectiveAt(now()->subMinute())->register();
+    $id = $result->record->id;
+    // The cancellation is in the journal and the database never heard of it.
+    $cancelled = $result->record->withState(null, now()->toImmutable(), $result->record->createdAt, now()->toImmutable());
+    file_put_contents($this->journalDir.'/erasure-log.jsonl', $cancelled->toJsonLine()."\n", FILE_APPEND);
+    repairerNeeded();
+
+    $this->artisan('erasure:process')->assertExitCode(0);
+
+    expect(ErasureRequest::withTrashed()->findOrFail($id)->deleted_at)->not->toBeNull()
+        ->and(FakeStrategy::$calls)->toBe([]);
+});
+
+it('executes nothing while the repair cannot finish, and fails so that it is noticed', function () {
+    $result = LaravelDataErasure::table('users')->whereKey('3')->effectiveAt(now()->subMinute())->register();
+    repairerNeeded();
+    Schema::rename('erasure_requests', 'erasure_requests_off');
+
+    $this->artisan('erasure:process')->expectsOutputToContain('nothing was executed')->assertExitCode(1);
+    Schema::rename('erasure_requests_off', 'erasure_requests');
+
+    expect(FakeStrategy::$calls)->toBe([])
+        ->and($result->record->id)->not->toBeEmpty();
+});
+
+it('keeps an import hold alive as the import goes on', function () {
+    $lock = app(ImportLock::class);
+    $seen = null;
+
+    $lock->run(function () use ($lock, &$seen): void {
+        Cache::forget(ImportLock::MARKER);
+        $lock->renew();
+        $seen = $lock->held();
+    });
+
+    expect($seen)->toBeTrue()->and($lock->held())->toBeFalse();
+    $lock->renew();
+    expect($lock->held())->toBeFalse();
+});
+
+function repairerNeeded(): void
+{
+    repairer()->markNeeded();
+}
