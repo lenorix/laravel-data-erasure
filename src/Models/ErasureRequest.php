@@ -135,11 +135,22 @@ class ErasureRequest extends Model
             return false;
         }
 
-        $result = app(Canceller::class)->cancel($this->id);
+        try {
+            $record = app(Canceller::class)->cancel($this->id)->record;
+        } catch (\Throwable $exception) {
+            // A listener may throw after the cancellation stands: keep this model truthful.
+            $fresh = self::withTrashed()->find($this->id);
+
+            if ($fresh !== null && $fresh->deleted_at !== null) {
+                $this->forceFill(['deleted_at' => $fresh->deleted_at, 'updated_at' => $fresh->updated_at])->syncOriginal();
+            }
+
+            throw $exception;
+        }
 
         $this->forceFill([
-            'deleted_at' => $result->record->deletedAt,
-            'updated_at' => $result->record->updatedAt,
+            'deleted_at' => $record->deletedAt,
+            'updated_at' => $record->updatedAt,
         ])->syncOriginal();
 
         return true;

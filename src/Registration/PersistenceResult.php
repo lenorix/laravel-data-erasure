@@ -10,8 +10,9 @@ use Throwable;
 /**
  * What happened when a request was written to the journal and the database.
  *
- * Persistence is best effort: one side may fail while the other succeeds
- * (degraded). Only when both fail is an exception thrown.
+ * Registering is best effort: one side may fail while the other succeeds
+ * (degraded). Only when both fail is an exception thrown. A cancellation is not: it needs
+ * the database (it throws, writing nothing, when it fails) and only the journal can be degraded.
  */
 final readonly class PersistenceResult
 {

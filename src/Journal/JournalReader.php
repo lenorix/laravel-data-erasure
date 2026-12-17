@@ -89,16 +89,18 @@ final class JournalReader
     }
 
     /**
-     * Where the recent part of the journal starts: the offset just after the last valid line,
-     * counting from the end, for which $isOld returns true (0 when there is none). Lines are
-     * appended in time order, so what follows that offset is what is recent. It reads
-     * backwards in blocks and stops there: its cost does not depend on the size of the file.
+     * Where the recent part of the journal starts, counting from the end: the offset after the
+     * last line of the first run of old lines (for which $isOld is true) that adds up to at
+     * least $toleranceBytes; 0 when there is none. Lines are appended in time order, but a
+     * few old ones can sit among the recent (a repair appends the state of an old request), so
+     * one old line does not end the search: a long run of them does. It reads backwards in
+     * blocks and stops there: its cost does not depend on the size of the file.
      *
      * @param  Closure(ErasureRecord): bool  $isOld
      *
      * @throws JournalException
      */
-    public function offsetOfRecent(Closure $isOld): int
+    public function offsetOfRecent(Closure $isOld, int $toleranceBytes = 1_048_576): int
     {
         $end = $this->completeSize();
 
@@ -115,6 +117,8 @@ final class JournalReader
         try {
             $carry = '';
             $position = $end;
+            $runEnd = null;
+            $runBytes = 0;
 
             while ($position > 0) {
                 $start = max(0, $position - 65536);
@@ -148,8 +152,18 @@ final class JournalReader
                         continue;
                     }
 
-                    if ($isOld($record)) {
-                        return $offsets[$i] + strlen($parts[$i]) + 1;
+                    if (! $isOld($record)) {
+                        $runEnd = null;
+                        $runBytes = 0;
+
+                        continue;
+                    }
+
+                    $runEnd ??= $offsets[$i] + strlen($parts[$i]) + 1;
+                    $runBytes += strlen($parts[$i]) + 1;
+
+                    if ($runBytes >= $toleranceBytes) {
+                        return $runEnd;
                     }
                 }
 

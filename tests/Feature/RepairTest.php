@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
 use Lenorix\LaravelDataErasure\Journal\JournalReader;
@@ -228,11 +229,11 @@ it('finds where the recent part of a journal starts, however big the file is', f
     $reader = new JournalReader($path);
     $cut = CarbonImmutable::parse('2026-06-01', 'UTC');
 
-    expect($reader->offsetOfRecent(fn ($r) => $r->updatedAt->lessThan($cut)))->toBe($recentStart)
+    expect($reader->offsetOfRecent(fn ($r) => $r->updatedAt->lessThan($cut), 10_000))->toBe($recentStart)
         ->and(iterator_count($reader->lines(null, $recentStart)))->toBe(3);
 
     file_put_contents($path, $line('2026-12-01 00:00:00').$line('2026-12-02 00:00:00'));
-    expect($reader->offsetOfRecent(fn ($r) => $r->updatedAt->lessThan($cut)))->toBe(0);
+    expect($reader->offsetOfRecent(fn ($r) => $r->updatedAt->lessThan($cut), 10_000))->toBe(0);
 
     file_put_contents($path, '');
     expect($reader->offsetOfRecent(fn ($r) => true))->toBe(0);
@@ -301,3 +302,52 @@ function repairerNeeded(): void
 {
     repairer()->markNeeded();
 }
+
+it('still repairs a request that sits before an old-dated line at the end of the journal', function () {
+    $id = registerWithDatabaseDown();
+    $path = $this->journalDir.'/erasure-log.jsonl';
+    $line = json_decode(trim((string) file_get_contents($path)), true);
+    $old = array_merge($line, [
+        'id' => strtolower((string) Str::ulid()),
+        'created_at' => '2020-01-01T00:00:00Z',
+        'updated_at' => '2020-01-01T00:00:00Z',
+        'effective_at' => '2020-01-08T00:00:00Z',
+        'record_id' => '4242',
+    ]);
+    file_put_contents($path, json_encode($old, JSON_UNESCAPED_SLASHES)."\n", FILE_APPEND);
+
+    $result = repairer()->repair();
+
+    expect($result->database)->toBe(1)->and(ErasureRequest::query()->where('id', $id)->exists())->toBeTrue();
+});
+
+it('does not append to a journal it could not read, and the pass is not complete', function () {
+    registerWithDatabaseDown();
+    $path = $this->journalDir.'/erasure-log.jsonl';
+    $lines = $this->journalLines();
+    chmod($path, 0000);
+
+    $result = repairer()->repair();
+    chmod($path, 0644);
+
+    expect($result->complete())->toBeFalse()->and($result->journal)->toBe(0)
+        ->and($this->journalLines())->toBe($lines);
+});
+
+it('does not run two passes at once', function () {
+    registerWithDatabaseDown();
+    $lock = Cache::getStore()->lock('laravel-data-erasure:repair:running', 60);
+    expect($lock->get())->toBeTrue();
+
+    expect(repairer()->repair()->skipped)->toBeTrue()->and(ErasureRequest::query()->count())->toBe(0);
+
+    $lock->release();
+});
+
+it('never goes further back than seven days, however long the repair has been failing', function () {
+    $id = registerWithDatabaseDown();
+    $now = CarbonImmutable::now('UTC')->addDays(9);
+    Cache::put('laravel-data-erasure:repair:watermark', $now->subDays(8)->format('Y-m-d\TH:i:s\Z'), 600);
+
+    expect(repairer()->repair($now)->database)->toBe(0)->and(ErasureRequest::query()->where('id', $id)->exists())->toBeFalse();
+});

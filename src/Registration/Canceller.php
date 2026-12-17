@@ -14,6 +14,7 @@ use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Exceptions\BatchNotFoundException;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelBatchException;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
+use Lenorix\LaravelDataErasure\Exceptions\ConcurrencyException;
 use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
 use Lenorix\LaravelDataErasure\Exceptions\RequestNotFoundException;
 use Lenorix\LaravelDataErasure\Journal\AppendResult;
@@ -21,12 +22,20 @@ use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
 use LogicException;
+use Throwable;
 
 /**
- * Cancels a pending request: journal first, then database, best effort.
+ * Cancels a pending request: the database first, then the journal.
+ *
+ * The database decides what is executed, so a cancellation must be there before it can
+ * exist anywhere else: if the database fails nothing is written at all, and if the journal
+ * fails afterwards the cancellation stands and the repair completes the journal.
  *
  * A cancellation is definitive. It is idempotent, and it is refused when the
  * request has already been executed.
+ *
+ * Inside a transaction of the application it only takes effect when that transaction
+ * commits; the journal line and the events wait for the commit too.
  */
 final readonly class Canceller
 {
@@ -40,7 +49,9 @@ final readonly class Canceller
     /**
      * @throws RequestNotFoundException
      * @throws CannotCancelExecutedRequest
-     * @throws \Throwable when the database fails: nothing was written to the journal either.
+     * @throws ForbiddenOperationException
+     * @throws ConcurrencyException when another process is working on the request.
+     * @throws Throwable when the database fails (nothing was written to the journal either) or a listener throws.
      */
     public function cancel(string $id): PersistenceResult
     {
@@ -100,9 +111,8 @@ final readonly class Canceller
             return new PersistenceResult($outcome, $append->enabled, $append->destinations, $append->failures, null, $append->deferred);
         });
 
-        // Events go out once everything is written: a listener that throws cannot undo it.
         if ($changed) {
-            $this->report([$result]);
+            $this->announce([$result], $defer);
         }
 
         return $result;
@@ -118,7 +128,7 @@ final readonly class Canceller
      *
      * @throws BatchNotFoundException
      * @throws CannotCancelBatchException
-     * @throws \Throwable when the database fails: the whole batch is left as it was and nothing was written to the journal.
+     * @throws Throwable when the database fails (the whole batch is left as it was and nothing was written to the journal) or a listener throws.
      */
     public function cancelBatch(string $groupId): BatchResult
     {
@@ -202,31 +212,70 @@ final readonly class Canceller
             $cancelled,
         );
 
-        $this->report($results);
+        $this->announce($results, $defer);
 
         return new BatchResult($groupId, $results);
     }
 
     /**
-     * Tells listeners what happened, once the cancellation is in the database.
+     * Tells listeners what happened, once the cancellation really took place: right away, or
+     * when the application's transaction commits (never if it rolls back). Every event is
+     * dispatched even if a listener throws; the first exception is then thrown to the caller,
+     * or reported when it can no longer reach one (the commit of the application).
      *
      * @param  list<PersistenceResult>  $results
      */
-    private function report(array $results): void
+    private function announce(array $results, bool $afterCommit): void
     {
-        $first = $results[0] ?? null;
+        if ($results === []) {
+            return;
+        }
+
+        if ($afterCommit) {
+            $this->connection()->afterCommit(fn () => $this->dispatchAll($results, true));
+
+            return;
+        }
+
+        $this->dispatchAll($results, false);
+    }
+
+    /**
+     * @param  list<PersistenceResult>  $results
+     */
+    private function dispatchAll(array $results, bool $swallow): void
+    {
+        $events = [];
+
+        foreach ($results[0]->journalFailures as $destination => $message) {
+            $events[] = new ErasureJournalFailed($results[0]->record, $destination, $message);
+        }
+
+        foreach ($results as $result) {
+            $events[] = new ErasureCancelled($result->record, $result);
+        }
+
+        $first = null;
+
+        foreach ($events as $event) {
+            try {
+                $this->events->dispatch($event);
+            } catch (Throwable $exception) {
+                $first ??= $exception;
+            }
+        }
 
         if ($first === null) {
             return;
         }
 
-        foreach ($first->journalFailures as $destination => $message) {
-            $this->events->dispatch(new ErasureJournalFailed($first->record, $destination, $message));
+        if ($swallow) {
+            report($first);
+
+            return;
         }
 
-        foreach ($results as $result) {
-            $this->events->dispatch(new ErasureCancelled($result->record, $result));
-        }
+        throw $first;
     }
 
     private function insideTransaction(): bool
@@ -242,7 +291,11 @@ final readonly class Canceller
     private function reportLateFailures(ErasureRecord $record, AppendResult $late): void
     {
         foreach ($late->failures as $destination => $message) {
-            $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+            try {
+                $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+            } catch (Throwable $exception) {
+                report($exception); // it runs inside the commit of the application: nobody to throw to
+            }
         }
     }
 }

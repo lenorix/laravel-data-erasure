@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Lenorix\LaravelDataErasure\Events\ErasureCancelled;
@@ -168,3 +169,51 @@ it('does not fail when the table is missing before looking the request up', func
 
     LaravelDataErasure::cancel('01j9zk3m4n5p6q7r8s9t0v1w2x');
 })->throws(QueryException::class);
+
+it('tells listeners about a cancellation only when the transaction of the application commits', function () {
+    $id = registerRequest();
+    $seen = [];
+    Event::listen(ErasureCancelled::class, function ($e) use (&$seen) {
+        $seen[] = $e->record->id;
+    });
+
+    DB::beginTransaction();
+    LaravelDataErasure::cancel($id);
+
+    expect($seen)->toBe([]);
+
+    DB::rollBack();
+
+    expect($seen)->toBe([])->and(ErasureRequest::withTrashed()->find($id)->trashed())->toBeFalse();
+
+    DB::beginTransaction();
+    LaravelDataErasure::cancel($id);
+    DB::commit();
+
+    expect($seen)->toBe([$id])->and(ErasureRequest::withTrashed()->find($id)->trashed())->toBeTrue();
+});
+
+it('still announces the cancellation when a listener of another event throws', function () {
+    $id = registerRequest();
+    unlink($this->journalDir.'/erasure-log.jsonl');
+    mkdir($this->journalDir.'/erasure-log.jsonl');
+    $cancelled = 0;
+    Event::listen(ErasureJournalFailed::class, fn () => throw new RuntimeException('listener'));
+    Event::listen(ErasureCancelled::class, function () use (&$cancelled) {
+        $cancelled++;
+    });
+
+    expect(fn () => LaravelDataErasure::cancel($id))->toThrow(RuntimeException::class);
+
+    expect($cancelled)->toBe(1)->and(ErasureRequest::withTrashed()->find($id)->trashed())->toBeTrue();
+});
+
+it('keeps the model truthful when a listener throws after the cancellation stands', function () {
+    $id = registerRequest();
+    $model = ErasureRequest::query()->findOrFail($id);
+    Event::listen(ErasureCancelled::class, fn () => throw new RuntimeException('listener'));
+
+    expect(fn () => $model->delete())->toThrow(RuntimeException::class);
+
+    expect($model->trashed())->toBeTrue()->and(ErasureRequest::withTrashed()->find($id)->trashed())->toBeTrue();
+});

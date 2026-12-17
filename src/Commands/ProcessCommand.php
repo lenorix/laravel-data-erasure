@@ -23,6 +23,12 @@ final class ProcessCommand extends Command
         $repair = $repairer->runIfDue();
         $repairFailed = false;
 
+        if ($repair !== null && $repair->skipped) {
+            foreach ($repair->messages as $message) {
+                $this->warn($message);
+            }
+        }
+
         if ($repair !== null && ! $repair->skipped) {
             if ($repair->repaired() > 0 || $repair->failed > 0 || $repair->conflicts > 0) {
                 $this->info("Repaired {$repair->database} in the database and {$repair->journal} in the journal; {$repair->failed} could not be repaired.");

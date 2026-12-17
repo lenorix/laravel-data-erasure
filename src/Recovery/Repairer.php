@@ -6,6 +6,8 @@ namespace Lenorix\LaravelDataErasure\Recovery;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockProvider;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Journal\JournalDestination;
@@ -29,9 +31,20 @@ final class Repairer
 {
     public const INTERVAL_SECONDS = 300;
 
-    public const MARGIN_SECONDS = 120;
+    public const MARGIN_SECONDS = 600;
 
     public const FALLBACK_HOURS = 24;
+
+    /** The window never goes further back than this, however long the repair has been failing. */
+    public const MAX_WINDOW_DAYS = 7;
+
+    /** Requests and journal lines read in one pass: a bound on memory. */
+    public const MAX_EXAMINED = 50_000;
+
+    /** A pass gives up after this many failed repairs: a poison request must not use it all. */
+    public const MAX_FAILURES = 100;
+
+    private const RUNNING = 'laravel-data-erasure:repair:running';
 
     public const MAX_WRITES = 500;
 
@@ -113,6 +126,14 @@ final class Repairer
             return $result;
         }
 
+        $running = $this->acquire();
+
+        if ($running === false) {
+            $result->skipped = true; // another pass is running: it does the same work
+
+            return $result;
+        }
+
         $since = $this->windowStart($now);
         $this->forget(self::NEEDED);
 
@@ -121,6 +142,8 @@ final class Repairer
         } catch (Throwable $exception) {
             $result->failed++;
             $result->messages[] = "The repair stopped: {$exception->getMessage()}";
+        } finally {
+            $running?->release();
         }
 
         $this->remember(self::LAST_RUN, $now);
@@ -135,23 +158,47 @@ final class Repairer
     }
 
     /**
+     * Two passes at once would only append the same lines twice. False when another one runs;
+     * null when the cache has no locks (then it is not prevented, only wasteful).
+     */
+    private function acquire(): Lock|false|null
+    {
+        try {
+            $store = $this->cache->store()->getStore();
+
+            if (! $store instanceof LockProvider) {
+                return null;
+            }
+
+            $lock = $store->lock(self::RUNNING, 600);
+
+            return $lock->get() ? $lock : false;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
      * @param  list<JournalDestination>  $destinations
      */
     private function compare(array $destinations, CarbonImmutable $since, RepairResult $result): void
     {
         /** @var array<string, ErasureRecord> $database */
-        $database = $this->recentInDatabase($since);
+        $database = $this->recentInDatabase($since, $result);
 
         /** @var array<int, array<string, ErasureRecord>> $folds */
         $folds = [];
         /** @var array<string, true> $conflicted */
         $conflicted = [];
+        /** @var array<int, true> $unreadable */
+        $unreadable = [];
 
         foreach ($destinations as $index => $destination) {
             try {
-                $folds[$index] = $this->recentInJournal($destination, $since, $conflicted);
+                $folds[$index] = $this->recentInJournal($destination, $since, $conflicted, $result);
             } catch (Throwable $exception) {
                 $folds[$index] = [];
+                $unreadable[$index] = true; // not knowing what it holds, nothing is appended to it
                 $result->failed++;
                 $result->messages[] = "Journal [{$destination->path}] was not read: {$exception->getMessage()}";
             }
@@ -160,8 +207,12 @@ final class Repairer
         $ids = $database;
 
         foreach ($folds as $fold) {
-            foreach ($fold as $id => $_) {
-                $ids[$id] ??= null;
+            foreach ($fold as $id => $record) {
+                // The journal read may reach back further than the window (old lines among
+                // the recent ones): only what changed in the window is compared.
+                if ($record->updatedAt->greaterThanOrEqualTo($since)) {
+                    $ids[$id] ??= null;
+                }
             }
         }
 
@@ -201,6 +252,10 @@ final class Repairer
             $journalNeeds = [];
 
             foreach ($destinations as $index => $destination) {
+                if (isset($unreadable[$index])) {
+                    continue;
+                }
+
                 if (! isset($folds[$index][$id]) || ! $folds[$index][$id]->equals($final)) {
                     $journalNeeds[$index] = $destination;
                 }
@@ -216,8 +271,18 @@ final class Repairer
                 break;
             }
 
-            $writes++;
+            if ($result->failed >= self::MAX_FAILURES) {
+                $result->messages[] = 'Too many failed repairs in one pass: it stops here and tries again at the next run.';
+
+                break;
+            }
+
+            $failedBefore = $result->failed;
             $this->repairOne($id, $folds, $journalNeeds, $databaseNeeds, $result);
+
+            if ($result->failed === $failedBefore) {
+                $writes++; // only repairs that worked count against the limit
+            }
         }
     }
 
@@ -298,7 +363,7 @@ final class Repairer
      *
      * @return array<string, ErasureRecord>
      */
-    private function recentInDatabase(CarbonImmutable $since): array
+    private function recentInDatabase(CarbonImmutable $since, RepairResult $result): array
     {
         $format = $since->utc()->format(UtcDateTime::STORAGE_FORMAT);
         $records = [];
@@ -311,6 +376,12 @@ final class Repairer
 
         foreach ($queries as $query) {
             foreach ($query->lazyById(500, 'id') as $row) {
+                if (count($records) >= self::MAX_EXAMINED && ! isset($records[$row->id])) {
+                    $result->capped = true; // memory is bounded: the rest waits for a later pass
+
+                    break;
+                }
+
                 $records[$row->id] = ErasureRecord::fromModel($row);
             }
         }
@@ -324,7 +395,7 @@ final class Repairer
      * @param  array<string, true>  $conflicted
      * @return array<string, ErasureRecord>
      */
-    private function recentInJournal(JournalDestination $destination, CarbonImmutable $since, array &$conflicted): array
+    private function recentInJournal(JournalDestination $destination, CarbonImmutable $since, array &$conflicted, RepairResult $result): array
     {
         $reader = $destination->reader;
 
@@ -335,7 +406,15 @@ final class Repairer
         $offset = $reader->offsetOfRecent(static fn (ErasureRecord $record): bool => $record->updatedAt->lessThan($since));
         $fold = [];
 
+        $read = 0;
+
         foreach ($reader->lines($reader->completeSize(), $offset) as $line) {
+            if (++$read > self::MAX_EXAMINED * 4) {
+                $result->capped = true; // memory is bounded
+
+                break;
+            }
+
             $record = $line->record;
 
             if ($record === null || isset($conflicted[$record->id])) {
@@ -390,8 +469,9 @@ final class Repairer
 
         $at = is_string($mark) ? CarbonImmutable::createFromFormat('Y-m-d\TH:i:s\Z', $mark, 'UTC') : null;
         $start = $at instanceof CarbonImmutable ? $at : $now->subHours(self::FALLBACK_HOURS);
+        $oldest = $now->subDays(self::MAX_WINDOW_DAYS);
 
-        return $start->subSeconds(self::MARGIN_SECONDS);
+        return ($start->lessThan($oldest) ? $oldest : $start)->subSeconds(self::MARGIN_SECONDS);
     }
 
     private function remember(string $key, CarbonImmutable $at): void

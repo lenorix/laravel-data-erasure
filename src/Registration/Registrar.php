@@ -165,7 +165,11 @@ final readonly class Registrar
     private function reportLateFailures(ErasureRecord $record, AppendResult $late): void
     {
         foreach ($late->failures as $destination => $message) {
-            $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+            try {
+                $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+            } catch (Throwable $exception) {
+                report($exception); // it runs inside the commit of the application: nobody to throw to
+            }
         }
     }
 
