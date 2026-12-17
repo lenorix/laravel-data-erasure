@@ -8,10 +8,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Lenorix\LaravelDataErasure\Events\ErasureCancelled;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
-use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
 use Lenorix\LaravelDataErasure\Exceptions\ConcurrencyException;
-use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
 use Lenorix\LaravelDataErasure\Exceptions\RequestNotFoundException;
 use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
@@ -94,9 +92,10 @@ it('accepts the id in uppercase', function () {
     expect(ErasureRequest::withTrashed()->find($id)->trashed())->toBeTrue();
 });
 
-it('keeps the cancellation in the journal when the database write fails, and the retry keeps the ULID', function () {
-    Event::fake([ErasurePersistenceFailed::class, ErasureCancelled::class]);
+it('writes nothing, anywhere, when the database fails: a cancellation never exists only in the journal', function () {
+    Event::fake([ErasureCancelled::class]);
     $id = registerRequest();
+    $before = $this->journalLines();
 
     $fail = true;
     ErasureRequest::saving(function () use (&$fail) {
@@ -105,15 +104,11 @@ it('keeps the cancellation in the journal when the database write fails, and the
         }
     });
 
-    $result = LaravelDataErasure::cancel($id);
+    expect(fn () => LaravelDataErasure::cancel($id))->toThrow(RuntimeException::class)
+        ->and($this->journalLines())->toBe($before)
+        ->and(ErasureRequest::query()->find($id))->not->toBeNull();
 
-    expect($result->databasePersisted())->toBeFalse()
-        ->and($result->journalPersisted())->toBeTrue()
-        ->and($result->degraded())->toBeTrue()
-        ->and(ErasureRequest::query()->find($id))->not->toBeNull()
-        ->and($this->journalLines()[1]['deleted_at'])->not->toBeNull();
-
-    Event::assertDispatched(ErasurePersistenceFailed::class);
+    Event::assertNotDispatched(ErasureCancelled::class);
 
     $fail = false;
 
@@ -121,7 +116,8 @@ it('keeps the cancellation in the journal when the database write fails, and the
 
     expect($retry->fullyPersisted())->toBeTrue()
         ->and(ErasureRequest::withTrashed()->find($id)->trashed())->toBeTrue()
-        ->and($retry->record->id)->toBe($id);
+        ->and($retry->record->id)->toBe($id)
+        ->and($this->journalLines())->toHaveCount(count($before) + 1);
 })->group('INV-009', 'INV-014', 'INV-053', 'INV-060');
 
 it('keeps the cancellation in the database when the journal fails', function () {
@@ -139,13 +135,13 @@ it('keeps the cancellation in the database when the journal fails', function () 
     Event::assertDispatched(ErasureJournalFailed::class);
 })->group('INV-010', 'INV-057');
 
-it('throws when neither the journal nor the database hold the cancellation', function () {
+it('throws and writes nothing when the journal is down and the database fails too', function () {
     $id = registerRequest();
     unlink($this->journalDir.'/erasure-log.jsonl');
     mkdir($this->journalDir.'/erasure-log.jsonl');
     ErasureRequest::saving(fn () => throw new RuntimeException('db write failed'));
 
-    expect(fn () => LaravelDataErasure::cancel($id))->toThrow(PersistenceFailedException::class);
+    expect(fn () => LaravelDataErasure::cancel($id))->toThrow(RuntimeException::class);
 
     expect(ErasureRequest::query()->find($id))->not->toBeNull();
 })->group('INV-015');

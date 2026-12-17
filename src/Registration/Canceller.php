@@ -11,19 +11,16 @@ use Lenorix\LaravelDataErasure\ErasureConfig;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureCancelled;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
-use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Exceptions\BatchNotFoundException;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelBatchException;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
 use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
-use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
 use Lenorix\LaravelDataErasure\Exceptions\RequestNotFoundException;
 use Lenorix\LaravelDataErasure\Journal\AppendResult;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
 use LogicException;
-use Throwable;
 
 /**
  * Cancels a pending request: journal first, then database, best effort.
@@ -43,7 +40,7 @@ final readonly class Canceller
     /**
      * @throws RequestNotFoundException
      * @throws CannotCancelExecutedRequest
-     * @throws PersistenceFailedException when neither the journal nor the database hold the cancellation.
+     * @throws \Throwable when the database fails: nothing was written to the journal either.
      */
     public function cancel(string $id): PersistenceResult
     {
@@ -53,9 +50,11 @@ final readonly class Canceller
         $defer = $this->insideTransaction();
 
         $result = $this->lock->run($id, function () use ($id, &$changed, $defer): PersistenceResult {
-            $connection = (new ErasureRequest)->getConnection();
+            $connection = $this->connection();
 
-            return $connection->transaction(function () use ($id, &$changed, $defer): PersistenceResult {
+            // The database first: it decides what is executed. A failure here throws and
+            // nothing was written anywhere, so a cancellation never exists only in the journal.
+            $outcome = $connection->transaction(function () use ($id): PersistenceResult|ErasureRecord {
                 $request = ErasureRequest::withTrashed()->lockForUpdate()->find($id);
 
                 if ($request === null) {
@@ -76,14 +75,32 @@ final readonly class Canceller
                     throw CannotCancelExecutedRequest::forRequest($id);
                 }
 
-                $changed = true;
+                $now = CarbonImmutable::now('UTC')->setMicrosecond(0);
+                $request->cancelAt($now);
 
-                return $this->apply($request, $current, $defer);
+                return $current->withState(null, $now, $current->createdAt, $now);
             });
+
+            if ($outcome instanceof PersistenceResult) {
+                return $outcome;
+            }
+
+            $changed = true;
+
+            // The journal after the commit (or after the application's own commit): a crash
+            // between both leaves the cancellation in the database, where the executor looks,
+            // and the repair completes the journal.
+            $append = $this->journal->appendAfterCommit(
+                [$outcome],
+                $connection,
+                $defer,
+                fn (AppendResult $late) => $this->reportLateFailures($outcome, $late),
+            );
+
+            return new PersistenceResult($outcome, $append->enabled, $append->destinations, $append->failures, null, $append->deferred);
         });
 
-        // Events go out once the transaction is committed: a listener that throws
-        // cannot undo a cancellation that is already in the journal.
+        // Events go out once everything is written: a listener that throws cannot undo it.
         if ($changed) {
             $this->report([$result]);
         }
@@ -101,100 +118,87 @@ final readonly class Canceller
      *
      * @throws BatchNotFoundException
      * @throws CannotCancelBatchException
-     * @throws PersistenceFailedException
+     * @throws \Throwable when the database fails: the whole batch is left as it was and nothing was written to the journal.
      */
     public function cancelBatch(string $groupId): BatchResult
     {
         $groupId = strtolower($groupId);
 
-        $connection = (new ErasureRequest)->getConnection();
+        $connection = $this->connection();
 
-        $append = null;
         $cancelled = [];
         $unchanged = null;
-        $databaseError = null;
         $defer = $this->insideTransaction();
 
-        try {
-            $connection->transaction(function () use ($groupId, $defer, &$append, &$cancelled, &$unchanged): void {
-                $rows = ErasureRequest::withTrashed()->where('group_id', $groupId)->orderBy('id')->lockForUpdate()->get();
+        // The database first, all or nothing: any failure rolls the whole batch back (not row by
+        // row: some engines abort the transaction) and nothing was written to the journal.
+        $connection->transaction(function () use ($groupId, &$cancelled, &$unchanged): void {
+            $rows = ErasureRequest::withTrashed()->where('group_id', $groupId)->orderBy('id')->lockForUpdate()->get();
 
-                if ($rows->isEmpty()) {
-                    throw BatchNotFoundException::forId($groupId);
-                }
-
-                $records = array_values($rows->map(fn (ErasureRequest $row): ErasureRecord => ErasureRecord::fromModel($row))->all());
-
-                foreach ($records as $record) {
-                    if ($record->isExecuted()) {
-                        throw CannotCancelBatchException::executed($groupId);
-                    }
-                }
-
-                $pending = array_values($rows->filter(fn (ErasureRequest $row): bool => $row->deleted_at === null)->all());
-
-                if ($pending === []) {
-                    $unchanged = array_map(PersistenceResult::unchanged(...), $records);
-
-                    return;
-                }
-
-                $now = CarbonImmutable::now('UTC')->setMicrosecond(0);
-
-                if (count($pending) === count($records)) {
-                    $first = $records[0]->effectiveAt;
-
-                    foreach ($records as $record) {
-                        $first = $record->effectiveAt->lessThan($first) ? $record->effectiveAt : $first;
-                    }
-
-                    $deadline = $first->subSeconds($this->config->batchCancelMarginSeconds());
-
-                    if ($now->greaterThan($deadline)) {
-                        throw CannotCancelBatchException::tooLate($groupId, $deadline);
-                    }
-                }
-
-                $cancelled = array_map(
-                    static fn (ErasureRequest $row): ErasureRecord => ErasureRecord::fromModel($row)->withState(null, $now, $row->created_at, $now),
-                    $pending,
-                );
-
-                // Journal first, then the database. A database failure rolls the whole
-                // batch back (not row by row: some engines abort the transaction).
-                $append = $this->journal->appendAfterCommit(
-                    $cancelled,
-                    $this->connection(),
-                    $defer,
-                    fn (AppendResult $late) => $this->reportLateFailures($cancelled[0], $late),
-                );
-
-                foreach ($pending as $row) {
-                    $row->cancelAt($now);
-                }
-            });
-        } catch (BatchNotFoundException|CannotCancelBatchException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            // Before the journal was reached it is not a database failure but a refusal. And a
-            // deferred journal line dies with the savepoint that failed: report it, do not hide it.
-            if ($append === null || $append->deferred) {
-                throw $exception;
+            if ($rows->isEmpty()) {
+                throw BatchNotFoundException::forId($groupId);
             }
 
-            $databaseError = $exception;
-        }
+            $records = array_values($rows->map(fn (ErasureRequest $row): ErasureRecord => ErasureRecord::fromModel($row))->all());
+
+            foreach ($records as $record) {
+                if ($record->isExecuted()) {
+                    throw CannotCancelBatchException::executed($groupId);
+                }
+            }
+
+            $pending = array_values($rows->filter(fn (ErasureRequest $row): bool => $row->deleted_at === null)->all());
+
+            if ($pending === []) {
+                $unchanged = array_map(PersistenceResult::unchanged(...), $records);
+
+                return;
+            }
+
+            $now = CarbonImmutable::now('UTC')->setMicrosecond(0);
+
+            if (count($pending) === count($records)) {
+                $first = $records[0]->effectiveAt;
+
+                foreach ($records as $record) {
+                    $first = $record->effectiveAt->lessThan($first) ? $record->effectiveAt : $first;
+                }
+
+                $deadline = $first->subSeconds($this->config->batchCancelMarginSeconds());
+
+                if ($now->greaterThan($deadline)) {
+                    throw CannotCancelBatchException::tooLate($groupId, $deadline);
+                }
+            }
+
+            $cancelled = array_map(
+                static fn (ErasureRequest $row): ErasureRecord => ErasureRecord::fromModel($row)->withState(null, $now, $row->created_at, $now),
+                $pending,
+            );
+
+            foreach ($pending as $row) {
+                $row->cancelAt($now);
+            }
+        });
 
         if ($unchanged !== null) {
             return new BatchResult($groupId, $unchanged);
         }
 
-        if ($append === null) {
-            throw new LogicException('A batch cancellation reached the end without writing the journal.');
+        if ($cancelled === []) {
+            throw new LogicException('A batch cancellation reached the end without cancelling anything.');
         }
 
+        // The journal after the commit, in order and as one write.
+        $append = $this->journal->appendAfterCommit(
+            $cancelled,
+            $connection,
+            $defer,
+            fn (AppendResult $late) => $this->reportLateFailures($cancelled[0], $late),
+        );
+
         $results = array_map(
-            static fn (ErasureRecord $record): PersistenceResult => new PersistenceResult($record, $append->enabled, $append->destinations, $append->failures, $databaseError, $append->deferred),
+            static fn (ErasureRecord $record): PersistenceResult => new PersistenceResult($record, $append->enabled, $append->destinations, $append->failures, null, $append->deferred),
             $cancelled,
         );
 
@@ -204,12 +208,9 @@ final readonly class Canceller
     }
 
     /**
-     * Tells listeners what happened, after the database transaction is over, and
-     * fails when a cancellation reached neither the journal nor the database.
+     * Tells listeners what happened, once the cancellation is in the database.
      *
      * @param  list<PersistenceResult>  $results
-     *
-     * @throws PersistenceFailedException
      */
     private function report(array $results): void
     {
@@ -224,50 +225,8 @@ final readonly class Canceller
         }
 
         foreach ($results as $result) {
-            if ($result->databaseError !== null) {
-                $this->events->dispatch(new ErasurePersistenceFailed($result->record, $result));
-            }
-        }
-
-        foreach ($results as $result) {
-            if ($result->lost()) {
-                throw new PersistenceFailedException($result);
-            }
-        }
-
-        foreach ($results as $result) {
             $this->events->dispatch(new ErasureCancelled($result->record, $result));
         }
-    }
-
-    private function apply(ErasureRequest $request, ErasureRecord $current, bool $defer): PersistenceResult
-    {
-        $now = CarbonImmutable::now('UTC')->setMicrosecond(0);
-        $cancelled = $current->withState(null, $now, $current->createdAt, $now);
-
-        $append = $this->journal->appendAfterCommit(
-            [$cancelled],
-            $this->connection(),
-            $defer,
-            fn (AppendResult $late) => $this->reportLateFailures($cancelled, $late),
-        );
-
-        $databaseError = null;
-
-        try {
-            $request->cancelAt($now);
-        } catch (Throwable $exception) {
-            $databaseError = $exception;
-        }
-
-        return new PersistenceResult(
-            $cancelled,
-            $append->enabled,
-            $append->destinations,
-            $append->failures,
-            $databaseError,
-            $append->deferred,
-        );
     }
 
     private function insideTransaction(): bool

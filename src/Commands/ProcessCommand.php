@@ -17,10 +17,11 @@ final class ProcessCommand extends Command
 
     public function handle(Executor $executor, Repairer $repairer): int
     {
-        // Before executing: a cancellation that reached the journal but not the database must
-        // not be missed. It only does something when a write was left degraded or every few
-        // minutes, and then it only looks at what changed recently.
+        // First, and only when due (a write was left degraded, or every few minutes). It
+        // looks at what changed recently. It never holds back the execution: the database
+        // decides what is executed, and a cancellation is written there before the journal.
         $repair = $repairer->runIfDue();
+        $repairFailed = false;
 
         if ($repair !== null && ! $repair->skipped) {
             if ($repair->repaired() > 0 || $repair->failed > 0 || $repair->conflicts > 0) {
@@ -32,13 +33,14 @@ final class ProcessCommand extends Command
             }
 
             if (! $repair->complete()) {
-                $this->error('The repair did not finish: nothing was executed in this run, so that no request is executed that the journal says was cancelled. It will be tried again.');
-
-                return self::FAILURE;
+                $repairFailed = true;
+                $this->error('The repair did not finish; it will be tried again at the next run.');
             }
         }
 
-        return self::report($this, $executor->process());
+        $status = self::report($this, $executor->process());
+
+        return $repairFailed ? self::FAILURE : $status;
     }
 
     public static function report(Command $command, ExecutionSummary $summary, bool $pausedIsFailure = false): int

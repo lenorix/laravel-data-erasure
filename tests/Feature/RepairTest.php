@@ -11,7 +11,6 @@ use Lenorix\LaravelDataErasure\Journal\JournalReader;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Recovery\Repairer;
 use Lenorix\LaravelDataErasure\Support\ImportLock;
-use Lenorix\LaravelDataErasure\Tests\Support\FakeStrategy;
 
 function repairer(): Repairer
 {
@@ -239,30 +238,48 @@ it('finds where the recent part of a journal starts, however big the file is', f
     expect($reader->offsetOfRecent(fn ($r) => true))->toBe(0);
 });
 
-it('repairs before executing: a cancellation that only reached the journal stops the execution', function () {
+it('keeps a cancellation whose journal write failed: the database decides, and the repair completes the journal', function () {
     $result = LaravelDataErasure::table('users')->whereKey('3')->effectiveAt(now()->subMinute())->register();
     $id = $result->record->id;
-    // The cancellation is in the journal and the database never heard of it.
-    $cancelled = $result->record->withState(null, now()->toImmutable(), $result->record->createdAt, now()->toImmutable());
-    file_put_contents($this->journalDir.'/erasure-log.jsonl', $cancelled->toJsonLine()."\n", FILE_APPEND);
-    repairerNeeded();
+    $path = $this->journalDir.'/erasure-log.jsonl';
+    $saved = file_get_contents($path);
+    unlink($path);
+    mkdir($path);
+
+    $cancel = LaravelDataErasure::cancel($id);
+
+    rmdir($path);
+    file_put_contents($path, $saved);
+
+    expect($cancel->databasePersisted())->toBeTrue()->and($cancel->journalPersisted())->toBeFalse();
 
     $this->artisan('erasure:process')->assertExitCode(0);
 
-    expect(ErasureRequest::withTrashed()->findOrFail($id)->deleted_at)->not->toBeNull()
-        ->and(FakeStrategy::$calls)->toBe([]);
-});
+    $row = ErasureRequest::withTrashed()->findOrFail($id);
+    $lines = array_values(array_filter($this->journalLines(), fn ($l) => $l['id'] === $id && $l['deleted_at'] !== null));
 
-it('executes nothing while the repair cannot finish, and fails so that it is noticed', function () {
+    expect($row->deleted_at)->not->toBeNull()->and($row->executed_at)->toBeNull()
+        ->and($lines)->toHaveCount(1);
+})->group('INV-010');
+
+it('executes anyway when the repair cannot finish, and fails so that it is noticed', function () {
     $result = LaravelDataErasure::table('users')->whereKey('3')->effectiveAt(now()->subMinute())->register();
     repairerNeeded();
-    Schema::rename('erasure_requests', 'erasure_requests_off');
+    // A journal that cannot be written: the repair cannot finish, the execution can.
+    $path = $this->journalDir.'/erasure-log.jsonl';
+    $saved = file_get_contents($path);
+    unlink($path);
+    mkdir($path);
 
-    $this->artisan('erasure:process')->expectsOutputToContain('nothing was executed')->assertExitCode(1);
-    Schema::rename('erasure_requests_off', 'erasure_requests');
+    $this->artisan('erasure:process')
+        ->expectsOutputToContain('The repair did not finish')
+        ->expectsOutputToContain('Examined 1')
+        ->assertExitCode(1);
 
-    expect(FakeStrategy::$calls)->toBe([])
-        ->and($result->record->id)->not->toBeEmpty();
+    rmdir($path);
+    file_put_contents($path, $saved);
+
+    expect($result->record->id)->not->toBeEmpty();
 });
 
 it('keeps an import hold alive as the import goes on', function () {

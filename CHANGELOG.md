@@ -12,4 +12,5 @@ First version:
 - Import and export of JSONL with a commutative, associative and idempotent merge rule.
 - Batches (`LaravelDataErasure::batch()`): several operations as one erasure, with progress (`executed` of `total`), all-or-nothing cancellation and pruning as a unit.
 - Retention, journal compaction and `erasure:prune`.
+- Cancellation writes the database first and the journal after the commit, and needs the database: it throws, writing nothing, when the database fails.
 - Self-repair: `erasure:process` completes the side (database or journal) that a degraded write left without a request, looking only at recent changes.

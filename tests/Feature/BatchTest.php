@@ -30,6 +30,7 @@ use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Recovery\Importer;
 use Lenorix\LaravelDataErasure\Recovery\Reconciler;
+use Lenorix\LaravelDataErasure\Recovery\Repairer;
 use Lenorix\LaravelDataErasure\Registration\BatchBuilder;
 use Lenorix\LaravelDataErasure\Registration\BatchResult;
 use Lenorix\LaravelDataErasure\Registration\ErasureBuilder;
@@ -693,7 +694,7 @@ it('releases the import lock left by a killed import with erasure:import-unlock'
     expect(app(ImportLock::class)->held())->toBeFalse();
 });
 
-it('reports as lost a batch cancellation whose database write fails inside a transaction of the application', function () {
+it('rolls a batch cancellation back and writes nothing when the database fails inside a transaction of the application', function () {
     $result = registerBatch('+1 day');
     $second = $result->requestIds()[1];
     DB::statement("CREATE TRIGGER block_update BEFORE UPDATE ON erasure_requests WHEN NEW.id = '{$second}' BEGIN SELECT RAISE(ABORT, 'boom'); END");
@@ -707,17 +708,36 @@ it('reports as lost a batch cancellation whose database write fails inside a tra
         ->and(ErasureRequest::withTrashed()->whereNotNull('deleted_at')->count())->toBe(0);
 });
 
-it('leaves a batch cancellation that fails in the database degraded when the application has no transaction', function () {
+it('rolls a batch cancellation back and writes nothing when the database fails without a transaction of the application', function () {
     $result = registerBatch('+1 day');
     $second = $result->requestIds()[1];
     DB::statement("CREATE TRIGGER block_update BEFORE UPDATE ON erasure_requests WHEN NEW.id = '{$second}' BEGIN SELECT RAISE(ABORT, 'boom'); END");
-    $before = count($this->journalLines());
+    $before = $this->journalLines();
+
+    expect(fn () => LaravelDataErasure::batch($result->id)->cancel())->toThrow(QueryException::class)
+        ->and($this->journalLines())->toBe($before)
+        ->and(ErasureRequest::withTrashed()->whereNotNull('deleted_at')->count())->toBe(0);
+});
+
+it('keeps a batch cancelled in the database when the journal fails, and the repair completes it', function () {
+    $result = registerBatch('+1 day');
+    $path = $this->journalDir.'/erasure-log.jsonl';
+    $saved = file_get_contents($path);
+    unlink($path);
+    mkdir($path);
 
     $cancelled = LaravelDataErasure::batch($result->id)->cancel();
 
+    rmdir($path);
+    file_put_contents($path, $saved);
+
     expect($cancelled->degraded())->toBeTrue()
-        ->and($this->journalLines())->toHaveCount($before + 3)
-        ->and(ErasureRequest::withTrashed()->whereNotNull('deleted_at')->count())->toBe(0);
+        ->and(ErasureRequest::withTrashed()->whereNotNull('deleted_at')->count())->toBe(3);
+
+    $repair = app(Repairer::class)->repair();
+
+    expect($repair->journal)->toBe(3)
+        ->and(array_values(array_filter($this->journalLines(), fn ($l) => $l['deleted_at'] !== null)))->toHaveCount(3);
 });
 
 it('stops executing when an import starts in the middle of a run', function () {
