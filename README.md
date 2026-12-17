@@ -8,7 +8,7 @@ Records data-erasure requests, keeps them in two independent places, and **reapp
 
 It helps you comply with erasure obligations (GDPR, LGPD, CCPA/CPRA, PIPL, APPI, PDPA…), but it is deliberately neutral: it imposes no legal requirement and gives no legal advice.
 
-**Requirements:** PHP 8.4+ and Laravel 12 or 13.
+**Requirements:** PHP 8.4+, Laravel 12 or 13, and a cache driver with locks shared by every process and server (`database`, `redis` or `memcached`).
 
 ## The problem
 
@@ -73,12 +73,6 @@ Schedule::command('erasure:process')->everyMinute()->withoutOverlapping();
 Schedule::command('erasure:prune')->daily()->withoutOverlapping();
 ```
 
-### Self-repair
-
-Registering writes the journal and the database, and one side can fail while the other succeeds (`$result->degraded()`). You do not have to retry anything: before executing, `erasure:process` compares both sides and completes the one that lacks a request, keeping its ULID. It does so on the next turn when a write was left degraded, and every 5 minutes as a safety net; otherwise it costs a read of the cache. It never holds back an execution: the database decides what is executed. If the repair cannot finish, the run still executes, exits with an error so that you notice it, and the next run tries again.
-
-It only looks at what changed recently. The window starts where the last pass that finished without problems started (10 minutes earlier, for safety: clocks of several servers differ), so after a long outage it widens by itself, up to 7 days; with no memory of a previous pass it looks 24 hours back. It writes at most 500 requests per pass, stops after 100 failed ones, reads at most 50,000 requests per pass (a bound on memory) and goes on in the next one. Two passes never run at once. It needs the cache you already use for locks; it does nothing while an import runs, and a request that is different in the database and in the journal is reported, never overwritten (use `erasure:import`). For a check of everything, not only what is recent, run `erasure:import` on your own journal. The journal is appended in time order, so the pass reads only its end: its cost does not grow with the size of the file.
-
 **2. Register the request where the user asks for the deletion:**
 
 ```php
@@ -87,7 +81,7 @@ use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
 LaravelDataErasure::model($user)->delete()->register();
 ```
 
-That is all your code does. The request is saved in the table and in the journal file (`storage/erasure/erasure-log.jsonl`). Nothing is erased yet: by default a request becomes effective 7 days after it is registered (`defaults.effective_delay_days`), which is the window to cancel it. Pass `->effectiveAt(now())` to erase at once.
+That is all your code does. The request is saved in the table and in the journal file (`storage/erasure/erasure-log.jsonl`). Nothing is erased yet: by default a request becomes effective 7 days after it is registered (`defaults.effective_delay_days`), which is the window to cancel it. Pass `->effectiveAt(now())` to erase at the next run of the scheduler.
 
 **3. The scheduler executes it.** `erasure:process` deletes the row. To erase more than a row (related data, files, a search index, a CRM), use a [custom strategy](#custom-strategy-your-own-logic) instead of `delete()`.
 
@@ -123,15 +117,19 @@ LaravelDataErasure::model($user)->redact(['email' => null, 'phone' => null])->re
 
 `register()` returns a `PersistenceResult`. Writing is best effort: the journal is written first, then the database, and one side failing does not discard the other. Check `$result->degraded()`; it throws `PersistenceFailedException` only if **both** failed. A degraded registration repairs itself: see "Self-repair" below.
 
-**Cancelling is the other way round.** `cancel()` writes the database first and the journal after the commit, and it needs the database: if the database fails it throws and nothing was written anywhere, so a cancellation never exists only in the journal (where the executor does not look). If the journal fails afterwards the cancellation stands, `$result->degraded()` tells you, and the self-repair writes the line. Registering writes the journal first because a partial registration only delays an execution; cancelling writes it last because a partial cancellation must stay cancelled. Inside a transaction of your own, a cancellation only takes effect when it commits (the journal line and `ErasureCancelled` wait for the commit and never happen on a rollback), so the scheduler can still execute the request until then. A listener that throws never hides the other events: they are all dispatched and the first exception reaches you; the cancellation stands. Cancelling does not dispatch `ErasurePersistenceFailed` any more: it throws when the database fails.
-
 Cancel a request that has not been executed yet:
 
 ```php
 LaravelDataErasure::cancel($requestId);   // or $request->delete()
 ```
 
-A cancellation is final: there is no `restore()`. If a strategy or listener runs longer than `execution.lock_seconds` (120), the lock of the request expires and a cancellation can slip in while it runs: the execution is then recorded next to the cancellation (which prevails for a replay) and `erasure:process` warns. Set that value above your slowest strategy. To erase again, register a new request.
+A cancellation is final and idempotent: there is no `restore()`, and it is refused once the request was executed. To erase again, register a new request.
+
+Cancelling is the other way round from registering. `cancel()` writes the database first and the journal after the commit, and it needs the database: if the database fails it throws and nothing was written anywhere, so a cancellation never exists only in the journal (where the executor does not look). If the journal fails afterwards the cancellation stands, `$result->degraded()` tells you, and the self-repair writes the line. Registering writes the journal first because a partial registration only delays an execution; cancelling writes it last because a partial cancellation must stay cancelled.
+
+- Inside a transaction of your own, a cancellation only takes effect when it commits: the journal line and `ErasureCancelled` wait for the commit and never happen on a rollback, so the scheduler can still execute the request until then.
+- A listener that throws never hides the other events: all are dispatched and the first exception reaches you; the cancellation stands.
+- If a strategy or listener runs longer than `execution.lock_seconds` (120), the lock of the request expires and a cancellation can slip in while it runs: the execution is then recorded next to the cancellation (which prevails for a replay) and `erasure:process` warns. Set that value above your slowest strategy.
 
 ## Erasing across several tables: batches
 
@@ -155,7 +153,7 @@ Each operation is an independent request (own ULID, own line in the journal); th
 - **Cancelling:** `LaravelDataErasure::batch($id)->cancel()` cancels the whole batch or nothing. It is refused once any operation was executed, and from `cancel_margin_seconds` (5 by default) before the effective date, so the executor can never be running it. Without `effectiveAt()` the batch becomes effective after `defaults.effective_delay_days` (7), which is the window to cancel it; with `effectiveAt(now())` there is none. One operation of a batch cannot be cancelled alone.
 - **Pruning:** a batch is forgotten as a unit, when all of its operations have expired.
 - Recovery needs nothing special: every operation carries its `group_id` in the journal.
-- **Limits to know.** The batch stores no size: `Complete` means "every request that exists was executed". A crash in the middle of the journal write, or an identity conflict on one request while importing, can leave a batch with fewer operations that still reads `Complete`; keep the number you registered if that matters to you. You do not need a transaction of your own around `register()` or `cancel()`; if you use one anyway, on the same connection as the requests table, the journal write waits for its commit and never happens if it rolls back (`$result->journalDeferred` says so). Two caveats: a test suite that wraps each test in a transaction that never commits (`RefreshDatabase`, `DatabaseTransactions`) will not write journal lines in those tests, and on PostgreSQL a failed statement aborts your whole transaction, which is for your code to handle. A batch reads `Cancelled` as soon as one request is cancelled, even if another one ran before: the cancellation prevails. While `erasure:import` runs the package holds a lock: `erasure:process`, `erasure:replay` and `erasure:prune` check it before each request (a request already running when the import starts finishes first) and stop when it is held, saying so; `erasure:process` and `erasure:prune` then exit successfully and run again on their next turn, while `erasure:replay` exits with an error so that a restore script notices. Two imports cannot overlap, and importing needs a cache driver with locks. If an import is killed, the lock expires by itself after 2 hours, or release it sooner with `php artisan erasure:import-unlock` (only if the import is really dead).
+- **Limits to know.** The batch stores no size: `Complete` means "every request that exists was executed". A crash in the middle of the journal write, or an identity conflict on one request while importing, can leave a batch with fewer operations that still reads `Complete`; keep the number you registered if that matters to you. A batch reads `Cancelled` as soon as one request is cancelled, even if another one ran before: the cancellation prevails.
 
 ## Executing requests
 
@@ -167,6 +165,17 @@ php artisan erasure:process      # executes pending requests whose effective dat
 Schedule::command('erasure:process')->everyMinute()->withoutOverlapping();
 Schedule::command('erasure:prune')->daily()->withoutOverlapping();
 ```
+
+### Self-repair
+
+Registering writes the journal and the database, and one side can fail while the other succeeds (`$result->degraded()`). You do not have to retry anything: before executing, `erasure:process` compares both sides and completes the one that lacks a request, keeping its ULID.
+
+- **When:** on the next run after a write was left degraded, and every 5 minutes as a safety net. Otherwise it costs a read of the cache.
+- **What it looks at:** only what changed recently. The window starts where the last pass that finished without problems started (10 minutes earlier, because the clocks of several servers differ), so after a long outage it widens by itself, up to 7 days; with no memory of a previous pass it looks 24 hours back. It reads only the end of the journal, so its cost does not grow with the size of the file.
+- **Limits per pass:** at most 500 repairs, 100 failures and 50,000 requests read (a bound on memory); the next pass goes on. Two passes never run at once, and it does nothing while an import runs.
+- **It never holds back an execution:** the database decides what is executed. If the repair cannot finish, the run still executes and exits with an error so that you notice it.
+- A request that is different in the database and in the journal is reported, never overwritten: use `erasure:import`. For a check of everything, not only what is recent, run `erasure:import` on your own journal.
+
 
 ### Custom strategy (your own logic)
 
@@ -207,15 +216,15 @@ php artisan erasure:replay --since=2026-12-01      # only requests not executed 
 
 `--since` is an optimization: it trusts the date you give and skips what was executed before it. When in doubt, or for a disaster recovery, run `erasure:replay` without a filter: replay is safe to repeat.
 
-```bash
-```
-
 - Import reconciles any number of sources with the table: it never deletes requests, never reactivates a cancelled one, never lowers `executed_at`, and gives the same result in any order. New information is also written to your current journal.
 - If two representations of the same ULID disagree on what the request is (record, strategy, payload, effective date…), they are **not merged**: the command reports the conflict and exits with an error.
 - A request executed in one source and cancelled in another stays cancelled, keeps both dates and only produces a warning.
 - Replay ignores `executed_at`, because a restored backup proves nothing about the data. It still respects cancellations and effective dates.
 
 Exit codes: errors (conflicts, invalid lines, failures) make the command fail; warnings do not.
+
+While `erasure:import` runs the package holds a lock: `erasure:process`, `erasure:replay` and `erasure:prune` check it before each request (one already running finishes first) and stop when it is held, saying so. `erasure:process` and `erasure:prune` then exit successfully and run again on their next turn; `erasure:replay` exits with an error so that a restore script notices. Two imports cannot overlap. If an import is killed, the lock expires by itself after 2 hours, or release it sooner with `php artisan erasure:import-unlock` (only if the import is really dead).
+
 
 ### Step by step
 
@@ -288,6 +297,7 @@ Pruning compacts every journal and then removes the rows. Set the retention to a
 - **Locks:** requests are serialised with Laravel cache locks. Use a cache driver with locks shared by all processes and servers (`database`, `redis`, `memcached`). `file` is valid on one server only; `array` only in tests.
 - **Protect the JSONL like the database.** The format has no signature in this version (a reserved optional `hash` field is ignored by readers): whoever can edit it could add erasure requests. Do not mix journals of different environments.
 - **Never put personal data in a request.** `record_id`, the column of the `where`, the replacement values and the payload end up in the journal and the table, and the journal is not erased by the request itself. Use only opaque identifiers (a primary key, a ULID), never an email, a name or a phone number. The package cannot check it: it is your application's responsibility. Reusing primary keys can make an old request erase a different record.
+- **Your own transactions.** You do not need one around `register()` or `cancel()`. If you use one anyway, on the same connection as the requests table, the journal write waits for its commit and never happens if it rolls back (`$result->journalDeferred` says so). A test suite that wraps each test in a transaction that never commits (`RefreshDatabase`, `DatabaseTransactions`) writes no journal lines in those tests, and on PostgreSQL a failed statement aborts your whole transaction, which is for your code to handle.
 - **Best effort, not exactly-once.** A process dying between the database commit and the journal write of a cancellation leaves it only in the database, which is the safe side: it is not executed, and the self-repair completes the journal. Only if you also restore the database from an older backup within those minutes can the cancellation be lost. An erasure can run twice.
 - The journal cannot be rescued if every copy is lost, and `fsync` durability depends on your disks and filesystem.
 - Generic `delete`/`redact` strategies use the Query Builder on MySQL, MariaDB, PostgreSQL, SQLite and SQL Server. For anything else, or anything beyond a row, use a custom strategy.
