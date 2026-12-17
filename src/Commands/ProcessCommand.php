@@ -19,12 +19,12 @@ final class ProcessCommand extends Command
         return self::report($this, $executor->process());
     }
 
-    public static function report(Command $command, ExecutionSummary $summary): int
+    public static function report(Command $command, ExecutionSummary $summary, bool $pausedIsFailure = false): int
     {
         if ($summary->paused) {
-            $command->warn('An import is running: nothing was executed. The next run will do it.');
+            $command->warn('An import is running: execution was paused'.($summary->examined > 0 ? " after {$summary->examined} request(s)" : '').'. '.($pausedIsFailure ? 'Run it again when the import has finished.' : 'The next run will do the rest.'));
 
-            return self::SUCCESS;
+            return $pausedIsFailure ? self::FAILURE : self::SUCCESS;
         }
 
         $command->info("Examined {$summary->examined}: {$summary->executed} executed, {$summary->failed} failed, {$summary->skipped} skipped, {$summary->locked} locked by another process.");

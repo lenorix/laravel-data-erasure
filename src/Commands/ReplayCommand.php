@@ -36,6 +36,7 @@ final class ReplayCommand extends Command
         return ProcessCommand::report(
             $this,
             $executor->replay(is_string($connection) && $connection !== '' ? $connection : null, $since),
+            true,
         );
     }
 }

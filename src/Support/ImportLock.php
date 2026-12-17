@@ -25,6 +25,9 @@ final readonly class ImportLock
 {
     public const KEY = 'laravel-data-erasure:import';
 
+    /** Set while an import runs. Asking whether one is running reads it and never takes the lock. */
+    public const MARKER = 'laravel-data-erasure:import:running';
+
     public const SECONDS_TO_HOLD = 7200;
 
     public function __construct(private CacheFactory $cache) {}
@@ -45,27 +48,26 @@ final readonly class ImportLock
             throw new ConcurrencyException('Another import is running. Wait for it to finish.');
         }
 
+        $this->cache->store()->put(self::MARKER, true, self::SECONDS_TO_HOLD);
+
         try {
             return $callback();
         } finally {
+            $this->cache->store()->forget(self::MARKER);
             $lock->release();
         }
     }
 
     /**
-     * True while an import is running.
+     * True while an import is running. It only reads a marker: it never takes the lock,
+     * so asking cannot make an import that is starting fail, and it needs no lock support.
+     * The answer changes while other processes run, so repeated calls can differ.
+     *
+     * @phpstan-impure
      */
     public function held(): bool
     {
-        $lock = $this->lock();
-
-        if ($lock->get()) {
-            $lock->release();
-
-            return false;
-        }
-
-        return true;
+        return $this->cache->store()->has(self::MARKER);
     }
 
     /**
@@ -73,7 +75,13 @@ final readonly class ImportLock
      */
     public function forceRelease(): void
     {
-        $this->lock()->forceRelease();
+        $this->cache->store()->forget(self::MARKER);
+
+        try {
+            $this->lock()->forceRelease();
+        } catch (ConcurrencyException) {
+            // The cache has no locks: there is only the marker.
+        }
     }
 
     private function lock(): Lock

@@ -154,6 +154,12 @@ final readonly class Pruner
             }
         }
 
+        if (! $result->hasErrors() && $this->importLock->held()) {
+            $result->paused = true;
+
+            return $result;
+        }
+
         if (! $result->hasErrors()) {
             foreach ($this->journal->destinations() as $destination) {
                 try {
@@ -176,7 +182,7 @@ final readonly class Pruner
             return $result;
         }
 
-        $result->deleted = $this->removeFromDatabase($cutoff, $retained, $prime, $groups, $dryRun);
+        $result->deleted = $this->removeFromDatabase($cutoff, $retained, $prime, $groups, $dryRun, $result);
 
         if ($dryRun) {
             return $result;
@@ -235,7 +241,7 @@ final readonly class Pruner
      * @param  callable(list<string>): void  $prime  Learns whether batches are blocked, in bulk.
      * @param  array<string, bool>  $groups  Verdict per batch (filled by $prime).
      */
-    private function removeFromDatabase(CarbonImmutable $cutoff, array $retained, callable $prime, array &$groups, bool $dryRun): int
+    private function removeFromDatabase(CarbonImmutable $cutoff, array $retained, callable $prime, array &$groups, bool $dryRun, PruneResult $result): int
     {
         $count = 0;
         $page = [];
@@ -244,6 +250,13 @@ final readonly class Pruner
             $page[] = $row;
 
             if (count($page) === 500) {
+                // An import may start meanwhile: what is left is removed by the next run.
+                if ($this->importLock->held()) {
+                    $result->paused = true;
+
+                    return $count;
+                }
+
                 $count += $this->removePage($cutoff, $page, $retained, $prime, $groups, $dryRun);
                 $page = [];
             }

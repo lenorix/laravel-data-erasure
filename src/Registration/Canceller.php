@@ -176,7 +176,9 @@ final readonly class Canceller
         } catch (BatchNotFoundException|CannotCancelBatchException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
-            if ($append === null) {
+            // Before the journal was reached it is not a database failure but a refusal. And a
+            // deferred journal line dies with the savepoint that failed: report it, do not hide it.
+            if ($append === null || $append->deferred) {
                 throw $exception;
             }
 

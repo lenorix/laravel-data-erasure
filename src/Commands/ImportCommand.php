@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lenorix\LaravelDataErasure\Commands;
 
 use Illuminate\Console\Command;
+use Lenorix\LaravelDataErasure\Exceptions\ConcurrencyException;
 use Lenorix\LaravelDataErasure\Exceptions\JournalException;
 use Lenorix\LaravelDataErasure\Recovery\Importer;
 
@@ -21,7 +22,7 @@ final class ImportCommand extends Command
 
         try {
             $result = $importer->import($files);
-        } catch (JournalException $exception) {
+        } catch (JournalException|ConcurrencyException $exception) {
             $this->error($exception->getMessage());
 
             return self::FAILURE;

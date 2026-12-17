@@ -100,6 +100,13 @@ final readonly class Executor
         $ids = $this->select($mode, $connection, $since, $now)->lazyById(200, 'id');
 
         foreach ($ids as $request) {
+            // An import may start while this run is going: stop before the next request.
+            if ($this->importLock->held()) {
+                $summary->paused = true;
+
+                break;
+            }
+
             $this->attempt($request->id, $mode, $connection, $since, $now, $summary);
         }
 
