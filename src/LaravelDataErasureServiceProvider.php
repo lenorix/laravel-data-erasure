@@ -22,6 +22,7 @@ use Lenorix\LaravelDataErasure\Recovery\Reconciler;
 use Lenorix\LaravelDataErasure\Registration\Canceller;
 use Lenorix\LaravelDataErasure\Registration\Registrar;
 use Lenorix\LaravelDataErasure\Retention\Pruner;
+use Lenorix\LaravelDataErasure\Support\ImportLock;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -55,6 +56,7 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $this->app->bind(Pruner::class);
         $this->app->singleton(Reconciler::class);
         $this->app->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache')));
+        $this->app->singleton(ImportLock::class, fn ($app) => new ImportLock($app->make('cache')));
         $this->app->singleton(LaravelDataErasure::class);
     }
 }

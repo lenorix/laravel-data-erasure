@@ -6,6 +6,7 @@ namespace Lenorix\LaravelDataErasure\Registration;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Connection;
 use Lenorix\LaravelDataErasure\ErasureConfig;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureCancelled;
@@ -17,6 +18,7 @@ use Lenorix\LaravelDataErasure\Exceptions\CannotCancelExecutedRequest;
 use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
 use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
 use Lenorix\LaravelDataErasure\Exceptions\RequestNotFoundException;
+use Lenorix\LaravelDataErasure\Journal\AppendResult;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
@@ -48,11 +50,12 @@ final readonly class Canceller
         $id = strtolower($id);
 
         $changed = false;
+        $defer = $this->insideTransaction();
 
-        $result = $this->lock->run($id, function () use ($id, &$changed): PersistenceResult {
+        $result = $this->lock->run($id, function () use ($id, &$changed, $defer): PersistenceResult {
             $connection = (new ErasureRequest)->getConnection();
 
-            return $connection->transaction(function () use ($id, &$changed): PersistenceResult {
+            return $connection->transaction(function () use ($id, &$changed, $defer): PersistenceResult {
                 $request = ErasureRequest::withTrashed()->lockForUpdate()->find($id);
 
                 if ($request === null) {
@@ -75,7 +78,7 @@ final readonly class Canceller
 
                 $changed = true;
 
-                return $this->apply($request, $current);
+                return $this->apply($request, $current, $defer);
             });
         });
 
@@ -110,9 +113,10 @@ final readonly class Canceller
         $cancelled = [];
         $unchanged = null;
         $databaseError = null;
+        $defer = $this->insideTransaction();
 
         try {
-            $connection->transaction(function () use ($groupId, &$append, &$cancelled, &$unchanged): void {
+            $connection->transaction(function () use ($groupId, $defer, &$append, &$cancelled, &$unchanged): void {
                 $rows = ErasureRequest::withTrashed()->where('group_id', $groupId)->orderBy('id')->lockForUpdate()->get();
 
                 if ($rows->isEmpty()) {
@@ -158,7 +162,12 @@ final readonly class Canceller
 
                 // Journal first, then the database. A database failure rolls the whole
                 // batch back (not row by row: some engines abort the transaction).
-                $append = $this->journal->appendMany($cancelled);
+                $append = $this->journal->appendAfterCommit(
+                    $cancelled,
+                    $this->connection(),
+                    $defer,
+                    fn (AppendResult $late) => $this->reportLateFailures($cancelled[0], $late),
+                );
 
                 foreach ($pending as $row) {
                     $row->cancelAt($now);
@@ -183,7 +192,7 @@ final readonly class Canceller
         }
 
         $results = array_map(
-            static fn (ErasureRecord $record): PersistenceResult => new PersistenceResult($record, $append->enabled, $append->destinations, $append->failures, $databaseError),
+            static fn (ErasureRecord $record): PersistenceResult => new PersistenceResult($record, $append->enabled, $append->destinations, $append->failures, $databaseError, $append->deferred),
             $cancelled,
         );
 
@@ -229,12 +238,17 @@ final readonly class Canceller
         }
     }
 
-    private function apply(ErasureRequest $request, ErasureRecord $current): PersistenceResult
+    private function apply(ErasureRequest $request, ErasureRecord $current, bool $defer): PersistenceResult
     {
         $now = CarbonImmutable::now('UTC')->setMicrosecond(0);
         $cancelled = $current->withState(null, $now, $current->createdAt, $now);
 
-        $append = $this->journal->append($cancelled);
+        $append = $this->journal->appendAfterCommit(
+            [$cancelled],
+            $this->connection(),
+            $defer,
+            fn (AppendResult $late) => $this->reportLateFailures($cancelled, $late),
+        );
 
         $databaseError = null;
 
@@ -250,6 +264,24 @@ final readonly class Canceller
             $append->destinations,
             $append->failures,
             $databaseError,
+            $append->deferred,
         );
+    }
+
+    private function insideTransaction(): bool
+    {
+        return $this->connection()->transactionLevel() > 0;
+    }
+
+    private function connection(): Connection
+    {
+        return (new ErasureRequest)->getConnection();
+    }
+
+    private function reportLateFailures(ErasureRecord $record, AppendResult $late): void
+    {
+        foreach ($late->failures as $destination => $message) {
+            $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+        }
     }
 }

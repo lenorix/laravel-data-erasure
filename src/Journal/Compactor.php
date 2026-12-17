@@ -35,12 +35,13 @@ final readonly class Compactor
      *
      * @param  Closure(ErasureRecord): bool  $isExpired  Decides from the folded request whether to forget it.
      * @param  (Closure(string): void)|null  $beforeSwap  Called with the temporary path just before the rename (tests).
+     * @param  (Closure(list<ErasureRecord>): void)|null  $prepare  Called with the folded requests of each bucket before they are judged, to load what the decision needs in bulk.
      *
      * @throws JournalException
      */
-    public function compact(JournalDestination $destination, Closure $isExpired, bool $fsync = true, ?Closure $beforeSwap = null): CompactionResult
+    public function compact(JournalDestination $destination, Closure $isExpired, bool $fsync = true, ?Closure $beforeSwap = null, ?Closure $prepare = null): CompactionResult
     {
-        return $destination->file->withCompactionLock(function () use ($destination, $isExpired, $fsync, $beforeSwap): CompactionResult {
+        return $destination->file->withCompactionLock(function () use ($destination, $isExpired, $fsync, $beforeSwap, $prepare): CompactionResult {
             if (! $destination->reader->exists()) {
                 return new CompactionResult($destination->path, 0, 0, 0);
             }
@@ -54,7 +55,7 @@ final readonly class Compactor
 
             try {
                 $tail = ['valid' => 0, 'invalid' => 0];
-                $fold = $this->fold($destination, $handle, $isExpired);
+                $fold = $this->fold($destination, $handle, $isExpired, $prepare);
                 $position = $fold['position'];
 
                 for ($pass = 0; $pass < self::CATCH_UP_PASSES; $pass++) {
@@ -109,17 +110,18 @@ final readonly class Compactor
      * same decisions of $isExpired, over a snapshot of the journal.
      *
      * @param  Closure(ErasureRecord): bool  $isExpired
+     * @param  (Closure(list<ErasureRecord>): void)|null  $prepare
      *
      * @throws JournalException
      */
-    public function preview(JournalDestination $destination, Closure $isExpired): CompactionResult
+    public function preview(JournalDestination $destination, Closure $isExpired, ?Closure $prepare = null): CompactionResult
     {
         if (! $destination->reader->exists()) {
             return new CompactionResult($destination->path, 0, 0, 0);
         }
 
         try {
-            $fold = $this->fold($destination, null, $isExpired);
+            $fold = $this->fold($destination, null, $isExpired, $prepare);
         } catch (Throwable $exception) {
             throw $exception instanceof JournalException ? $exception : new JournalException($exception->getMessage(), 0, $exception);
         }
@@ -166,7 +168,7 @@ final readonly class Compactor
      * @param  resource|null  $handle  Where the kept lines go; null only counts them.
      * @return array{kept: int, expired: int, invalid: int, position: int}
      */
-    private function fold(JournalDestination $destination, $handle, Closure $isExpired): array
+    private function fold(JournalDestination $destination, $handle, Closure $isExpired, ?Closure $prepare = null): array
     {
         $size = $destination->reader->completeSize();
         $buckets = max(1, (int) ceil($size / max(1, $this->bucketBytes)));
@@ -215,6 +217,10 @@ final readonly class Compactor
                 }
 
                 $fold[$record->id] = $merge->record;
+            }
+
+            if ($prepare !== null) {
+                $prepare(array_values($fold));
             }
 
             foreach ($fold as $record) {

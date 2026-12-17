@@ -16,6 +16,7 @@ use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Recovery\Importer;
 use Lenorix\LaravelDataErasure\Recovery\Reconciler;
 use Lenorix\LaravelDataErasure\Retention\RetentionPolicy;
+use Lenorix\LaravelDataErasure\Support\ImportLock;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
 use Lenorix\LaravelDataErasure\Tests\Support\RandomRecords;
 
@@ -27,6 +28,7 @@ function importer(int $bucketBytes = Importer::BUCKET_BYTES): Importer
         app(RetentionPolicy::class),
         app('events'),
         app(RequestLock::class),
+        app(ImportLock::class),
         app('config'),
         $bucketBytes,
     );
@@ -372,7 +374,7 @@ it('reports a request that is locked by another process as failed and keeps goin
     $a = pending(30);
     $b = pending(31);
     writeSource($this->source, [$a, $b]);
-    $importer = new Importer(app(Journal::class), app(Reconciler::class), app(RetentionPolicy::class), app('events'), new RequestLock(app('cache'), 0), app('config'));
+    $importer = new Importer(app(Journal::class), app(Reconciler::class), app(RetentionPolicy::class), app('events'), new RequestLock(app('cache'), 0), app(ImportLock::class), app('config'));
     $held = Cache::getStore()->lock('laravel-data-erasure:request:'.$a->id, 30);
     $held->get();
 

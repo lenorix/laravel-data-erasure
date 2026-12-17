@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Lenorix\LaravelDataErasure\Registration;
 
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Connection;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Events\ErasureRegistered;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
 use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
+use Lenorix\LaravelDataErasure\Journal\AppendResult;
 use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Throwable;
@@ -49,7 +51,14 @@ final readonly class Registrar
     {
         $this->assertSameIdentityAsStored($record);
 
-        $append = $this->journal->append($record);
+        $connection = $this->connection();
+
+        $append = $this->journal->appendAfterCommit(
+            [$record],
+            $connection,
+            $connection !== null && $connection->transactionLevel() > 0,
+            fn (AppendResult $late) => $this->reportLateFailures($record, $late),
+        );
 
         $databaseError = null;
 
@@ -65,6 +74,7 @@ final readonly class Registrar
             $append->destinations,
             $append->failures,
             $databaseError,
+            $append->deferred,
         );
 
         foreach ($append->failures as $destination => $message) {
@@ -92,7 +102,14 @@ final readonly class Registrar
      */
     public function registerBatch(string $groupId, array $records): BatchResult
     {
-        $append = $this->journal->appendMany($records);
+        $connection = $this->connection();
+
+        $append = $this->journal->appendAfterCommit(
+            $records,
+            $connection,
+            $connection !== null && $connection->transactionLevel() > 0,
+            fn (AppendResult $late) => $this->reportLateFailures($records[0], $late),
+        );
 
         $databaseError = null;
 
@@ -107,7 +124,7 @@ final readonly class Registrar
         }
 
         $results = array_map(
-            static fn (ErasureRecord $record): PersistenceResult => new PersistenceResult($record, $append->enabled, $append->destinations, $append->failures, $databaseError),
+            static fn (ErasureRecord $record): PersistenceResult => new PersistenceResult($record, $append->enabled, $append->destinations, $append->failures, $databaseError, $append->deferred),
             $records,
         );
 
@@ -130,6 +147,31 @@ final readonly class Registrar
         }
 
         return new BatchResult($groupId, $results);
+    }
+
+    /**
+     * The connection of the table, or null when it cannot be resolved (the database
+     * write will then fail on its own and be reported as such).
+     */
+    private function connection(): ?Connection
+    {
+        try {
+            $connection = (new ErasureRequest)->getConnection();
+        } catch (Throwable) {
+            return null;
+        }
+
+        return $connection instanceof Connection ? $connection : null;
+    }
+
+    /**
+     * A journal write that waited for a commit failed afterwards.
+     */
+    private function reportLateFailures(ErasureRecord $record, AppendResult $late): void
+    {
+        foreach ($late->failures as $destination => $message) {
+            $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
+        }
     }
 
     /**

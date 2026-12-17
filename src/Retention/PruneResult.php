@@ -20,6 +20,9 @@ final class PruneResult
     /** Journal destinations rewritten (in a dry run: that would be). */
     public int $journalsCompacted = 0;
 
+    /** An import was running: nothing was done, the next run will do it. */
+    public bool $paused = false;
+
     /** @var list<string> */
     public array $errors = [];
 

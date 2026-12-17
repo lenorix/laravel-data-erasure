@@ -24,6 +24,8 @@ final readonly class PersistenceResult
         public int $journalDestinations,
         public array $journalFailures,
         public ?Throwable $databaseError,
+        /** The journal line is written when the caller's transaction commits. */
+        public bool $journalDeferred = false,
     ) {}
 
     /**
@@ -44,7 +46,7 @@ final readonly class PersistenceResult
      */
     public function journalPersisted(): bool
     {
-        if (! $this->journalEnabled) {
+        if (! $this->journalEnabled || $this->journalDeferred) {
             return true;
         }
 

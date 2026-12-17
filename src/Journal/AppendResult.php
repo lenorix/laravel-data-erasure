@@ -16,11 +16,21 @@ final readonly class AppendResult
         public bool $enabled,
         public int $destinations,
         public array $failures,
+        /** The write waits for the commit of the caller's transaction (see Journal::appendAfterCommit). */
+        public bool $deferred = false,
     ) {}
 
     public static function disabled(): self
     {
         return new self(false, 0, []);
+    }
+
+    /**
+     * The line is written when the caller's transaction commits, and never if it rolls back.
+     */
+    public static function deferred(int $destinations): self
+    {
+        return new self(true, $destinations, [], true);
     }
 
     /**

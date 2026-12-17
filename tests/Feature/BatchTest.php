@@ -3,16 +3,21 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Lenorix\LaravelDataErasure\Enums\BatchState;
 use Lenorix\LaravelDataErasure\ErasureConfig;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureCancelled;
+use Lenorix\LaravelDataErasure\Events\ErasureImported;
 use Lenorix\LaravelDataErasure\Exceptions\BatchNotFoundException;
 use Lenorix\LaravelDataErasure\Exceptions\CannotCancelBatchException;
+use Lenorix\LaravelDataErasure\Exceptions\ConcurrencyException;
 use Lenorix\LaravelDataErasure\Exceptions\ForbiddenOperationException;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidConfigurationException;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
+use Lenorix\LaravelDataErasure\Exceptions\JournalException;
 use Lenorix\LaravelDataErasure\Execution\Executor;
 use Lenorix\LaravelDataErasure\Execution\StrategyResolver;
 use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
@@ -23,7 +28,9 @@ use Lenorix\LaravelDataErasure\Registration\BatchBuilder;
 use Lenorix\LaravelDataErasure\Registration\BatchResult;
 use Lenorix\LaravelDataErasure\Registration\ErasureBuilder;
 use Lenorix\LaravelDataErasure\Retention\Pruner;
+use Lenorix\LaravelDataErasure\Support\ImportLock;
 use Lenorix\LaravelDataErasure\Tests\Support\FakeStrategy;
+use Lenorix\LaravelDataErasure\Tests\Support\RandomRecords;
 
 beforeEach(function () {
     FakeStrategy::reset();
@@ -525,4 +532,131 @@ it('reports a batch as cancelled even when some request of it had already run', 
         ->and($status->executed)->toBe(1)
         ->and($status->cancelled)->toBe(1)
         ->and($status->pending)->toBe(1);
+});
+
+it('writes nothing to the journal when the application rolls back its own transaction', function () {
+    DB::beginTransaction();
+    $single = LaravelDataErasure::table('users')->whereKey(1)->register();
+    $batch = registerBatch('+1 hour');
+    expect($single->journalDeferred)->toBeTrue()
+        ->and($batch->results[0]->journalDeferred)->toBeTrue()
+        ->and($this->journalLines())->toBe([]);
+    DB::rollBack();
+
+    expect($this->journalLines())->toBe([])
+        ->and(ErasureRequest::withTrashed()->count())->toBe(0);
+});
+
+it('writes the journal when the application commits its own transaction', function () {
+    DB::beginTransaction();
+    $batch = registerBatch('+1 hour');
+    LaravelDataErasure::table('users')->whereKey(1)->register();
+    DB::commit();
+
+    expect($this->journalLines())->toHaveCount(4)
+        ->and(array_column(array_slice($this->journalLines(), 0, 3), 'id'))->toBe($batch->requestIds());
+});
+
+it('does not cancel in the journal what the application rolled back', function () {
+    $single = LaravelDataErasure::table('users')->whereKey(1)->register()->record->id;
+    $batch = registerBatch('+1 hour');
+    $before = $this->journalLines();
+
+    DB::beginTransaction();
+    LaravelDataErasure::cancel($single);
+    LaravelDataErasure::batch($batch->id)->cancel();
+    expect($this->journalLines())->toBe($before);
+    DB::rollBack();
+
+    expect($this->journalLines())->toBe($before)
+        ->and(ErasureRequest::withTrashed()->whereNotNull('deleted_at')->count())->toBe(0);
+
+    DB::beginTransaction();
+    LaravelDataErasure::cancel($single);
+    LaravelDataErasure::batch($batch->id)->cancel();
+    DB::commit();
+
+    expect($this->journalLines())->toHaveCount(count($before) + 4)
+        ->and(ErasureRequest::withTrashed()->whereNotNull('deleted_at')->count())->toBe(4);
+});
+
+it('pauses execution, replay and pruning while an import runs, and resumes afterwards', function () {
+    registerBatch();
+    $lock = Cache::lock(ImportLock::KEY, 60);
+    expect($lock->get())->toBeTrue();
+
+    $processed = app(Executor::class)->process();
+    $replayed = app(Executor::class)->replay();
+    $explicit = app(Executor::class)->execute(ErasureRequest::query()->firstOrFail()->id);
+    $pruned = app(Pruner::class)->prune();
+
+    expect($processed->paused)->toBeTrue()->and($processed->examined)->toBe(0)
+        ->and($replayed->paused)->toBeTrue()
+        ->and($explicit->paused)->toBeTrue()
+        ->and($pruned->paused)->toBeTrue()
+        ->and(FakeStrategy::$calls)->toBe([]);
+
+    $this->artisan('erasure:process')->expectsOutputToContain('An import is running')->assertExitCode(0);
+    $this->artisan('erasure:prune')->expectsOutputToContain('An import is running')->assertExitCode(0);
+
+    $lock->release();
+
+    expect(app(Executor::class)->process()->executed)->toBe(3);
+});
+
+it('holds the import lock during an import and releases it afterwards, even when it fails', function () {
+    $seen = null;
+    Event::listen(ErasureImported::class, function () use (&$seen) {
+        $seen = app(ImportLock::class)->held();
+    });
+    registerBatch();
+    $path = $this->journalDir.'/copy.jsonl';
+    copy($this->journalDir.'/erasure-log.jsonl', $path);
+    ErasureRequest::withinPackageOperation(fn () => ErasureRequest::withTrashed()->forceDelete());
+
+    app(Importer::class)->import([$path]);
+
+    expect($seen)->toBeTrue()
+        ->and(app(ImportLock::class)->held())->toBeFalse();
+
+    expect(fn () => app(Importer::class)->import([$this->journalDir.'/missing.jsonl']))->toThrow(JournalException::class)
+        ->and(app(ImportLock::class)->held())->toBeFalse();
+});
+
+it('refuses a second import while one is running', function () {
+    $lock = Cache::lock(ImportLock::KEY, 60);
+    $lock->get();
+
+    expect(fn () => app(Importer::class)->import([$this->journalDir.'/whatever.jsonl']))->toThrow(ConcurrencyException::class);
+
+    $lock->release();
+});
+
+it('prunes many requests with a number of queries that does not grow with each one', function () {
+    config()->set('data-erasure.retention.years', 1);
+    $gen = new RandomRecords(7);
+    $records = [];
+
+    for ($i = 0; $i < 1200; $i++) {
+        $records[] = withState($gen->record(), '2000-01-02', null, '2000-01-01', '2000-01-02');
+    }
+
+    foreach (array_chunk($records, 200) as $chunk) {
+        ErasureRequest::withinPackageOperation(fn () => ErasureRequest::query()->insert(array_map(
+            fn (ErasureRecord $r): array => array_merge($r->toModelAttributes(), ['strategy' => $r->strategy->value, 'payload' => $r->payload === null ? null : json_encode($r->payload), 'effective_at' => $r->effectiveAt, 'executed_at' => $r->executedAt, 'created_at' => $r->createdAt, 'updated_at' => $r->updatedAt, 'deleted_at' => $r->deletedAt]),
+            $chunk,
+        )));
+    }
+
+    writeSource($this->journalDir.'/erasure-log.jsonl', $records);
+
+    DB::enableQueryLog();
+    $result = app(Pruner::class)->prune(false, CarbonImmutable::parse('2026-12-20', 'UTC'));
+    $queries = count(DB::getQueryLog());
+    DB::disableQueryLog();
+
+    expect($result->deleted)->toBe(1200)
+        ->and($result->journalRemoved)->toBe(1200)
+        ->and($queries)->toBeLessThan(60)
+        ->and(ErasureRequest::withTrashed()->count())->toBe(0);
 });

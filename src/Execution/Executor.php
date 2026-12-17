@@ -19,6 +19,7 @@ use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Models\Casts\UtcDateTime;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Registration\PersistenceResult;
+use Lenorix\LaravelDataErasure\Support\ImportLock;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
 use Throwable;
 
@@ -37,6 +38,7 @@ final readonly class Executor
         private Journal $journal,
         private Dispatcher $events,
         private RequestLock $lock,
+        private ImportLock $importLock,
     ) {}
 
     /**
@@ -72,6 +74,12 @@ final readonly class Executor
             throw RequestNotFoundException::forId($id);
         }
 
+        if ($this->importLock->held()) {
+            $summary->paused = true;
+
+            return $summary;
+        }
+
         $this->attempt($id, ErasureExecutionMode::Normal, null, null, $now ?? $this->now(), $summary);
 
         return $summary;
@@ -80,6 +88,13 @@ final readonly class Executor
     private function run(ErasureExecutionMode $mode, ?string $connection, ?CarbonImmutable $since, ?CarbonImmutable $now): ExecutionSummary
     {
         $summary = new ExecutionSummary;
+
+        if ($this->importLock->held()) {
+            $summary->paused = true;
+
+            return $summary;
+        }
+
         $now ??= $this->now();
 
         $ids = $this->select($mode, $connection, $since, $now)->lazyById(200, 'id');

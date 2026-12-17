@@ -17,6 +17,12 @@ final class PruneCommand extends Command
     {
         $result = $pruner->prune((bool) $this->option('dry-run'));
 
+        if ($result->paused) {
+            $this->warn('An import is running: nothing was pruned. The next run will do it.');
+
+            return self::SUCCESS;
+        }
+
         if ($result->dryRun) {
             $this->info("Dry run: {$result->deleted} request(s) would be removed from the database and {$result->journalRemoved} from {$result->journalsCompacted} journal(s). Nothing was changed.");
 

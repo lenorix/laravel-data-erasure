@@ -21,6 +21,12 @@ final class ProcessCommand extends Command
 
     public static function report(Command $command, ExecutionSummary $summary): int
     {
+        if ($summary->paused) {
+            $command->warn('An import is running: nothing was executed. The next run will do it.');
+
+            return self::SUCCESS;
+        }
+
         $command->info("Examined {$summary->examined}: {$summary->executed} executed, {$summary->failed} failed, {$summary->skipped} skipped, {$summary->locked} locked by another process.");
 
         foreach ($summary->failures as $failure) {

@@ -17,6 +17,7 @@ use Lenorix\LaravelDataErasure\Journal\JournalDestination;
 use Lenorix\LaravelDataErasure\Journal\JournalReader;
 use Lenorix\LaravelDataErasure\Models\ErasureRequest;
 use Lenorix\LaravelDataErasure\Retention\RetentionPolicy;
+use Lenorix\LaravelDataErasure\Support\ImportLock;
 use Lenorix\LaravelDataErasure\Support\RequestLock;
 use Throwable;
 
@@ -46,16 +47,26 @@ final class Importer
         private readonly RetentionPolicy $retention,
         private readonly Dispatcher $events,
         private readonly RequestLock $lock,
+        private readonly ImportLock $importLock,
         private readonly Repository $config,
         private readonly int $bucketBytes = self::BUCKET_BYTES,
     ) {}
 
     /**
-     * @param  list<string>  $paths
+     * Reconciles the table with the sources. It throws a JournalException when a source
+     * does not exist or cannot be read, and a ConcurrencyException when another import runs.
      *
-     * @throws JournalException when a source does not exist or cannot be read.
+     * @param  list<string>  $paths
      */
     public function import(array $paths): ImportResult
+    {
+        return $this->importLock->run(fn (): ImportResult => $this->importLocked($paths));
+    }
+
+    /**
+     * @param  list<string>  $paths
+     */
+    private function importLocked(array $paths): ImportResult
     {
         $result = new ImportResult;
         $sources = $this->openSources($paths);

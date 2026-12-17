@@ -23,6 +23,9 @@ final class ExecutionSummary
     /** Another process was working on them. */
     public int $locked = 0;
 
+    /** An import was running: nothing was examined, the next run will do it. */
+    public bool $paused = false;
+
     /** @var list<string> */
     public array $failures = [];
 
