@@ -10,7 +10,6 @@ use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Events\ErasureRegistered;
-use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
 use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
 use Lenorix\LaravelDataErasure\Journal\AppendResult;
 use Lenorix\LaravelDataErasure\Journal\Journal;
@@ -32,7 +31,7 @@ final readonly class Registrar
      */
     public function register(ErasureRecord $record): PersistenceResult
     {
-        $result = $this->persist($record);
+        $result = $this->write($record);
 
         if (! $result->lost()) {
             $this->events->dispatch(new ErasureRegistered($record, $result));
@@ -42,15 +41,10 @@ final readonly class Registrar
     }
 
     /**
-     * Writes a record again keeping its ULID: the way to retry a degraded
-     * registration. Safe to call repeatedly.
-     *
      * @throws PersistenceFailedException
      */
-    public function persist(ErasureRecord $record): PersistenceResult
+    private function write(ErasureRecord $record): PersistenceResult
     {
-        $this->assertRetryable($record);
-        $this->assertSameIdentityAsStored($record);
 
         $connection = $this->connection();
 
@@ -172,49 +166,6 @@ final readonly class Registrar
     {
         foreach ($late->failures as $destination => $message) {
             $this->events->dispatch(new ErasureJournalFailed($record, $destination, $message));
-        }
-    }
-
-    /**
-     * Only a request as it was registered can be written again: never one that already
-     * carries an execution or a cancellation, nor a new member of a batch that exists.
-     */
-    private function assertRetryable(ErasureRecord $record): void
-    {
-        if ($record->executedAt !== null || $record->deletedAt !== null) {
-            throw InvalidErasureRecordException::because('Only a request as it was registered can be persisted: executions and cancellations are recorded by the package.');
-        }
-
-        if ($record->groupId === null) {
-            return;
-        }
-
-        try {
-            $known = ErasureRequest::withTrashed()->whereKey($record->id)->exists();
-            $batchExists = ErasureRequest::withTrashed()->where('group_id', $record->groupId)->exists();
-        } catch (Throwable) {
-            return; // The database is unavailable: persist() exists to survive that.
-        }
-
-        if (! $known && $batchExists) {
-            throw InvalidErasureRecordException::because("Batch {$record->groupId} is closed: it cannot get new requests.");
-        }
-    }
-
-    /**
-     * Retrying with an ULID that already exists must be the same request: appending a
-     * different one to the journal would create an identity conflict on the next import.
-     */
-    private function assertSameIdentityAsStored(ErasureRecord $record): void
-    {
-        try {
-            $existing = ErasureRequest::withTrashed()->find($record->id);
-        } catch (Throwable) {
-            return; // The database is unavailable: persist() exists to survive that.
-        }
-
-        if ($existing !== null && ! ErasureRecord::fromModel($existing)->hasSameIdentityAs($record)) {
-            throw InvalidErasureRecordException::because("Request {$record->id} already exists with a different identity.");
         }
     }
 

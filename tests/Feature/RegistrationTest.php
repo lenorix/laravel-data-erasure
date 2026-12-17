@@ -6,9 +6,7 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Str;
 use Lenorix\LaravelDataErasure\Enums\ErasureStrategy;
-use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
 use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Events\ErasureRegistered;
@@ -186,22 +184,6 @@ it('fails with the journal disabled and the database down', function () {
     LaravelDataErasure::table('users')->whereKey(1)->register();
 })->throws(PersistenceFailedException::class)->group('INV-015');
 
-it('retries a degraded registration keeping the ULID and without duplicating the row', function () {
-    Schema::rename('erasure_requests', 'erasure_requests_off');
-    $first = LaravelDataErasure::table('users')->whereKey(9)->register();
-    Schema::rename('erasure_requests_off', 'erasure_requests');
-
-    expect($first->databasePersisted())->toBeFalse();
-
-    $retry = LaravelDataErasure::persist($first->record);
-    $again = LaravelDataErasure::persist($first->record);
-
-    expect($retry->fullyPersisted())->toBeTrue()
-        ->and($again->fullyPersisted())->toBeTrue()
-        ->and(ErasureRequest::query()->count())->toBe(1)
-        ->and(ErasureRequest::query()->sole()->id)->toBe($first->record->id);
-})->group('INV-060');
-
 it('writes the journal before the database', function () {
     $order = [];
     DB::listen(function ($query) use (&$order) {
@@ -213,45 +195,4 @@ it('writes the journal before the database', function () {
     LaravelDataErasure::table('users')->whereKey(1)->register();
 
     expect($order)->toBe([['db', true]]);
-});
-
-it('refuses to persist a different request under an ULID that already exists', function () {
-    $first = LaravelDataErasure::table('users')->whereKey(1)->register();
-    $before = lineCount($this->journalDir.'/erasure-log.jsonl');
-    $other = ErasureRecord::fromArray(array_merge($first->record->toArray(), ['record_id' => '999']));
-
-    expect(fn () => LaravelDataErasure::persist($other))->toThrow(InvalidErasureRecordException::class)
-        ->and(lineCount($this->journalDir.'/erasure-log.jsonl'))->toBe($before)
-        ->and(ErasureRequest::withTrashed()->findOrFail($first->record->id)->record_id)->toBe($first->record->recordId);
-});
-
-it('refuses to persist a record that already carries an execution or a cancellation', function (string $field) {
-    $base = LaravelDataErasure::table('users')->whereKey('7')->custom()->toRecord();
-    $now = now()->toImmutable();
-    $record = ErasureRecord::make(
-        id: $base->id, connection: $base->connection, container: $base->container, model: null, recordId: '7',
-        strategy: $base->strategy, payload: null, effectiveAt: $base->effectiveAt,
-        executedAt: $field === 'executed' ? $now : null, createdAt: $base->createdAt, updatedAt: $now,
-        deletedAt: $field === 'cancelled' ? $now : null,
-    );
-
-    expect(fn () => LaravelDataErasure::persist($record))->toThrow(InvalidErasureRecordException::class)
-        ->and(ErasureRequest::withTrashed()->count())->toBe(0);
-})->with(['executed', 'cancelled']);
-
-it('refuses to persist a new request into a batch that already exists, but retries one of its own', function () {
-    $batch = LaravelDataErasure::batch()
-        ->add(fn ($e) => $e->table('a')->whereKey('1')->custom())
-        ->add(fn ($e) => $e->table('b')->whereKey('1')->custom())
-        ->register();
-    $own = ErasureRecord::fromModel(ErasureRequest::query()->where('group_id', $batch->id)->firstOrFail());
-    $intruder = ErasureRecord::make(
-        id: strtolower((string) Str::ulid()), connection: $own->connection, container: 'c', model: null, recordId: '9',
-        strategy: $own->strategy, payload: null, effectiveAt: $own->effectiveAt, executedAt: null, createdAt: $own->createdAt,
-        updatedAt: $own->updatedAt, deletedAt: null, groupId: $batch->id,
-    );
-
-    expect(fn () => LaravelDataErasure::persist($intruder))->toThrow(InvalidErasureRecordException::class)
-        ->and(ErasureRequest::query()->where('group_id', $batch->id)->count())->toBe(2)
-        ->and(fn () => LaravelDataErasure::persist($own))->not->toThrow(Throwable::class);
 });

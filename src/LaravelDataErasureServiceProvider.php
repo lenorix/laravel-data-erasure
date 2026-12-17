@@ -10,6 +10,8 @@ use Lenorix\LaravelDataErasure\Commands\ProcessCommand;
 use Lenorix\LaravelDataErasure\Commands\PruneCommand;
 use Lenorix\LaravelDataErasure\Commands\ReplayCommand;
 use Lenorix\LaravelDataErasure\Commands\UnlockImportCommand;
+use Lenorix\LaravelDataErasure\Events\ErasureJournalFailed;
+use Lenorix\LaravelDataErasure\Events\ErasurePersistenceFailed;
 use Lenorix\LaravelDataErasure\Execution\Executor;
 use Lenorix\LaravelDataErasure\Execution\Strategies\CustomStrategy;
 use Lenorix\LaravelDataErasure\Execution\Strategies\DeleteStrategy;
@@ -20,6 +22,7 @@ use Lenorix\LaravelDataErasure\Journal\Journal;
 use Lenorix\LaravelDataErasure\Recovery\Exporter;
 use Lenorix\LaravelDataErasure\Recovery\Importer;
 use Lenorix\LaravelDataErasure\Recovery\Reconciler;
+use Lenorix\LaravelDataErasure\Recovery\Repairer;
 use Lenorix\LaravelDataErasure\Registration\Canceller;
 use Lenorix\LaravelDataErasure\Registration\Registrar;
 use Lenorix\LaravelDataErasure\Retention\Pruner;
@@ -57,7 +60,16 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $this->app->bind(Pruner::class);
         $this->app->singleton(Reconciler::class);
         $this->app->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache')));
+        $this->app->singleton(Repairer::class);
         $this->app->singleton(ImportLock::class, fn ($app) => new ImportLock($app->make('cache')));
         $this->app->singleton(LaravelDataErasure::class);
+    }
+
+    public function packageBooted(): void
+    {
+        // A write left degraded asks for a repair pass at the next turn of erasure:process.
+        $this->app->make('events')->listen([ErasureJournalFailed::class, ErasurePersistenceFailed::class], function (): void {
+            $this->app->make(Repairer::class)->markNeeded();
+        });
     }
 }

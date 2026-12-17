@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lenorix\LaravelDataErasure\Journal;
 
+use Closure;
 use Generator;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
@@ -79,6 +80,85 @@ final class JournalReader
                 }
 
                 $end = $start;
+            }
+
+            return 0;
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    /**
+     * Where the recent part of the journal starts: the offset just after the last valid line,
+     * counting from the end, for which $isOld returns true (0 when there is none). Lines are
+     * appended in time order, so what follows that offset is what is recent. It reads
+     * backwards in blocks and stops there: its cost does not depend on the size of the file.
+     *
+     * @param  Closure(ErasureRecord): bool  $isOld
+     *
+     * @throws JournalException
+     */
+    public function offsetOfRecent(Closure $isOld): int
+    {
+        $end = $this->completeSize();
+
+        if ($end === 0) {
+            return 0;
+        }
+
+        $handle = @fopen($this->path, 'rb');
+
+        if ($handle === false) {
+            throw new JournalException("Cannot open the journal [{$this->path}] for reading.");
+        }
+
+        try {
+            $carry = '';
+            $position = $end;
+
+            while ($position > 0) {
+                $start = max(0, $position - 65536);
+
+                if (fseek($handle, $start) !== 0) {
+                    throw new JournalException("Cannot read the journal [{$this->path}].");
+                }
+
+                $text = (string) fread($handle, max(1, $position - $start)).$carry;
+                $position = $start;
+                $parts = explode("\n", $text);
+                array_pop($parts); // what follows the last line break: nothing
+                $offsets = [];
+                $cursor = $start;
+
+                foreach ($parts as $part) {
+                    $offsets[] = $cursor;
+                    $cursor += strlen($part) + 1;
+                }
+
+                for ($i = count($parts) - 1; $i >= ($start === 0 ? 0 : 1); $i--) {
+                    $line = trim($parts[$i]);
+
+                    if ($line === '') {
+                        continue;
+                    }
+
+                    try {
+                        $record = ErasureRecord::fromJsonLine($line);
+                    } catch (InvalidErasureRecordException) {
+                        continue;
+                    }
+
+                    if ($isOld($record)) {
+                        return $offsets[$i] + strlen($parts[$i]) + 1;
+                    }
+                }
+
+                // The first piece may be the end of a line that starts in the previous block.
+                $carry = $start === 0 || $parts === [] ? '' : $parts[0]."\n";
+
+                if (strlen($carry) > $this->maxLineBytes) {
+                    $carry = '';
+                }
             }
 
             return 0;

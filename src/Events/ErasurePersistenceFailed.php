@@ -9,7 +9,7 @@ use Lenorix\LaravelDataErasure\Registration\PersistenceResult;
 
 /**
  * The database write failed. Check $result->lost(): when the journal holds the
- * request it can be recovered with erasure:import or retried with persist().
+ * request the next turn of erasure:process repairs it by itself (or run erasure:import).
  */
 final readonly class ErasurePersistenceFailed
 {

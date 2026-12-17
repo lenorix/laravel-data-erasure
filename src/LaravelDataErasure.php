@@ -87,12 +87,4 @@ final class LaravelDataErasure
     {
         return $this->canceller->cancel($requestId);
     }
-
-    /**
-     * Retries the persistence of a record keeping its ULID.
-     */
-    public function persist(ErasureRecord $record): PersistenceResult
-    {
-        return $this->registrar->persist($record);
-    }
 }

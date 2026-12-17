@@ -7,6 +7,7 @@ namespace Lenorix\LaravelDataErasure\Commands;
 use Illuminate\Console\Command;
 use Lenorix\LaravelDataErasure\Execution\ExecutionSummary;
 use Lenorix\LaravelDataErasure\Execution\Executor;
+use Lenorix\LaravelDataErasure\Recovery\Repairer;
 
 final class ProcessCommand extends Command
 {
@@ -14,9 +15,23 @@ final class ProcessCommand extends Command
 
     protected $description = 'Execute the pending erasure requests whose effective date has been reached';
 
-    public function handle(Executor $executor): int
+    public function handle(Executor $executor, Repairer $repairer): int
     {
-        return self::report($this, $executor->process());
+        $status = self::report($this, $executor->process());
+
+        // After the execution, so it never delays it. It only does something when a write was
+        // left degraded or every few minutes, and then it only looks at what changed recently.
+        $repair = $repairer->runIfDue();
+
+        if ($repair !== null && ! $repair->skipped && ($repair->repaired() > 0 || $repair->failed > 0)) {
+            $this->info("Repaired {$repair->database} in the database and {$repair->journal} in the journal; {$repair->failed} could not be repaired.");
+
+            foreach ($repair->messages as $message) {
+                $this->warn($message);
+            }
+        }
+
+        return $status;
     }
 
     public static function report(Command $command, ExecutionSummary $summary, bool $pausedIsFailure = false): int
