@@ -70,9 +70,11 @@ final readonly class Pruner
 
         // A batch is forgotten as a unit: while any of its requests, in the table or only
         // in a journal, is not expired, none is. true = blocked.
+        /** @var array<string, bool> $groups */
         $groups = [];
 
         $prime = function (array $groupIds) use ($cutoff, &$groups): void {
+            /** @var list<string> $groupIds */
             $unknown = array_values(array_filter(array_unique($groupIds), fn (string $id): bool => ! isset($groups[$id])));
 
             foreach (array_chunk($unknown, 500) as $chunk) {
@@ -97,6 +99,7 @@ final readonly class Pruner
         };
 
         $prepare = function (array $records) use (&$rows, $prime): void {
+            /** @var list<ErasureRecord> $records */
             $rows = [];
 
             foreach (array_chunk($records, 500) as $chunk) {
@@ -182,6 +185,7 @@ final readonly class Pruner
             return $result;
         }
 
+        /** @var array<string, bool> $groups */
         $result->deleted = $this->removeFromDatabase($cutoff, $retained, $prime, $groups, $dryRun, $result);
 
         if ($dryRun) {

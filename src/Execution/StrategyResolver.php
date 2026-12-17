@@ -27,6 +27,12 @@ final readonly class StrategyResolver
             throw new UnsupportedStrategyException("The strategy [{$strategy->value}] is not available.");
         }
 
-        return $this->container->make($class);
+        $instance = $this->container->make($class);
+
+        if (! $instance instanceof Strategy) {
+            throw new UnsupportedStrategyException("The strategy [{$strategy->value}] is not a strategy.");
+        }
+
+        return $instance;
     }
 }

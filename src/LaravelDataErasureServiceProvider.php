@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Lenorix\LaravelDataErasure;
 
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Foundation\Application;
 use Lenorix\LaravelDataErasure\Commands\ExportCommand;
 use Lenorix\LaravelDataErasure\Commands\ImportCommand;
 use Lenorix\LaravelDataErasure\Commands\ProcessCommand;
@@ -50,18 +52,18 @@ class LaravelDataErasureServiceProvider extends PackageServiceProvider
         $this->app->singleton(Canceller::class);
         $this->app->bind(Importer::class);
         $this->app->singleton(Executor::class);
-        $this->app->singleton(StrategyResolver::class, fn ($app) => new StrategyResolver($app, [
+        $this->app->singleton(StrategyResolver::class, fn (Application $app) => new StrategyResolver($app, [
             'custom' => CustomStrategy::class,
             'delete' => DeleteStrategy::class,
             'redact' => RedactStrategy::class,
         ]));
         $this->app->bind(Exporter::class);
-        $this->app->bind(Compactor::class, fn ($app) => new Compactor($app->make(Reconciler::class)));
+        $this->app->bind(Compactor::class, fn (Application $app) => new Compactor($app->make(Reconciler::class)));
         $this->app->bind(Pruner::class);
         $this->app->singleton(Reconciler::class);
-        $this->app->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache'), RequestLock::SECONDS_TO_WAIT, $app->make(ErasureConfig::class)->executionLockSeconds()));
+        $this->app->singleton(RequestLock::class, fn (Application $app) => new RequestLock($app->make(CacheFactory::class), RequestLock::SECONDS_TO_WAIT, $app->make(ErasureConfig::class)->executionLockSeconds()));
         $this->app->singleton(Repairer::class);
-        $this->app->singleton(ImportLock::class, fn ($app) => new ImportLock($app->make('cache')));
+        $this->app->singleton(ImportLock::class, fn (Application $app) => new ImportLock($app->make(CacheFactory::class)));
         $this->app->singleton(LaravelDataErasure::class);
     }
 

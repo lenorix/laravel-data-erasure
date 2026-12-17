@@ -28,7 +28,7 @@ final class JournalFile
         private readonly bool $fsync = true,
         ?Closure $syncer = null,
     ) {
-        $this->syncer = $syncer ?? static fn ($handle): bool => fsync($handle);
+        $this->syncer = $syncer ?? static fn ($handle): bool => is_resource($handle) && fsync($handle);
     }
 
     public function exists(): bool
