@@ -60,11 +60,6 @@ final class LaravelDataErasure
         return $this->container($table);
     }
 
-    public function collection(string $collection): ErasureBuilder
-    {
-        return $this->container($collection);
-    }
-
     public function container(string $container): ErasureBuilder
     {
         return new ErasureBuilder($this->registrar, $this->config, $container);

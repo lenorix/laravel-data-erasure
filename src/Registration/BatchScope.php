@@ -25,11 +25,6 @@ final readonly class BatchScope
         return $this->erasure->table($table)->markAsBatched();
     }
 
-    public function collection(string $collection): ErasureBuilder
-    {
-        return $this->erasure->collection($collection)->markAsBatched();
-    }
-
     public function container(string $container): ErasureBuilder
     {
         return $this->erasure->container($container)->markAsBatched();
