@@ -105,6 +105,29 @@ final readonly class Compactor
     }
 
     /**
+     * What compact() would do, without writing anything: the same fold and the
+     * same decisions of $isExpired, over a snapshot of the journal.
+     *
+     * @param  Closure(ErasureRecord): bool  $isExpired
+     *
+     * @throws JournalException
+     */
+    public function preview(JournalDestination $destination, Closure $isExpired): CompactionResult
+    {
+        if (! $destination->reader->exists()) {
+            return new CompactionResult($destination->path, 0, 0, 0);
+        }
+
+        try {
+            $fold = $this->fold($destination, null, $isExpired);
+        } catch (Throwable $exception) {
+            throw $exception instanceof JournalException ? $exception : new JournalException($exception->getMessage(), 0, $exception);
+        }
+
+        return new CompactionResult($destination->path, $fold['kept'], $fold['expired'], $fold['invalid']);
+    }
+
+    /**
      * @param  resource  $handle
      */
     private function flush($handle, bool $fsync): void
@@ -140,7 +163,7 @@ final readonly class Compactor
     }
 
     /**
-     * @param  resource  $handle
+     * @param  resource|null  $handle  Where the kept lines go; null only counts them.
      * @return array{kept: int, expired: int, invalid: int, position: int}
      */
     private function fold(JournalDestination $destination, $handle, Closure $isExpired): array
@@ -163,7 +186,7 @@ final readonly class Compactor
                         }
 
                         // Not understood by this version (corrupt or newer format): never discard it.
-                        if (fwrite($handle, $line->raw."\n") === false) {
+                        if ($handle !== null && fwrite($handle, $line->raw."\n") === false) {
                             throw new JournalException('Cannot write the compacted journal.');
                         }
 
@@ -201,7 +224,7 @@ final readonly class Compactor
                     continue;
                 }
 
-                if (fwrite($handle, $record->toJsonLine()."\n") === false) {
+                if ($handle !== null && fwrite($handle, $record->toJsonLine()."\n") === false) {
                     throw new JournalException('Cannot write the compacted journal.');
                 }
 

@@ -83,7 +83,7 @@ final class LaravelDataErasure
     public function batch(?string $id = null): BatchBuilder|Batch
     {
         return $id === null
-            ? new BatchBuilder($this, $this->registrar)
+            ? new BatchBuilder($this, $this->registrar, new ErasureConfig($this->config))
             : new Batch($id, $this->canceller);
     }
 

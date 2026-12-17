@@ -19,6 +19,12 @@ return [
         'fsync' => true,
     ],
 
+    'defaults' => [
+        // Days between registering a request (or a batch) and its effective date when none
+        // is given. It is the window to cancel. 0 makes requests effective immediately.
+        'effective_delay_days' => 7,
+    ],
+
     'batches' => [
         // A batch can be cancelled only until this many seconds before its effective
         // date, which leaves the executor no chance to start it while it is cancelled.

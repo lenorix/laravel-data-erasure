@@ -51,10 +51,6 @@ final readonly class Pruner
 
         $result->eligible = $this->eligible($cutoff)->count();
 
-        if ($dryRun) {
-            return $result;
-        }
-
         // Requests whose journal line is kept although the table row looks expired: the
         // journal knows something the row does not, so the row must not be removed either.
         $retained = [];
@@ -96,7 +92,9 @@ final readonly class Pruner
 
         foreach ($this->journal->destinations() as $destination) {
             try {
-                $compacted = $this->compactor->compact($destination, $expired, $this->config->fsync());
+                $compacted = $dryRun
+                    ? $this->compactor->preview($destination, $expired)
+                    : $this->compactor->compact($destination, $expired, $this->config->fsync());
                 $result->journalRemoved += $compacted->expired;
                 $result->journalsCompacted++;
             } catch (Throwable $exception) {
@@ -105,12 +103,22 @@ final readonly class Pruner
         }
 
         if ($result->hasErrors()) {
-            $result->errors[] = 'Nothing was removed from the database because a journal could not be compacted.';
+            $result->errors[] = $dryRun
+                ? 'The database part was not counted because a journal could not be read as compaction does.'
+                : 'Nothing was removed from the database because a journal could not be compacted.';
 
             return $result;
         }
 
-        $result->deleted = $this->deleteFromDatabase($cutoff, $retained, $blocked);
+        $ids = $this->deletableIds($cutoff, $retained, $blocked);
+
+        if ($dryRun) {
+            $result->deleted = count($ids);
+
+            return $result;
+        }
+
+        $result->deleted = $this->deleteFromDatabase($cutoff, $ids);
 
         $this->events->dispatch(new ErasurePruned($result->deleted));
 
@@ -145,20 +153,36 @@ final readonly class Pruner
     }
 
     /**
+     * The rows that go: expired, not retained for what only the journal knows,
+     * and not part of a batch that still has requests to keep.
+     *
      * @param  array<string, true>  $retained
      * @param  callable(?string): bool  $blocked
+     * @return list<string>
      */
-    private function deleteFromDatabase(CarbonImmutable $cutoff, array $retained, callable $blocked): int
+    private function deletableIds(CarbonImmutable $cutoff, array $retained, callable $blocked): array
+    {
+        $ids = [];
+
+        foreach ($this->eligible($cutoff)->pluck('group_id', 'id') as $id => $groupId) {
+            if (! isset($retained[$id]) && ! $blocked($groupId)) {
+                $ids[] = (string) $id;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param  list<string>  $ids
+     */
+    private function deleteFromDatabase(CarbonImmutable $cutoff, array $ids): int
     {
         $deleted = 0;
 
-        $ids = $this->eligible($cutoff)->pluck('group_id', 'id')
-            ->reject(fn ($groupId, $id): bool => isset($retained[$id]) || $blocked($groupId))
-            ->keys();
-
-        foreach ($ids->chunk(500) as $chunk) {
+        foreach (array_chunk($ids, 500) as $chunk) {
             $deleted += ErasureRequest::withinPackageOperation(
-                fn (): int => (int) $this->eligible($cutoff)->whereIn('id', $chunk->all())->forceDelete(),
+                fn (): int => (int) $this->eligible($cutoff)->whereIn('id', $chunk)->forceDelete(),
             );
         }
 

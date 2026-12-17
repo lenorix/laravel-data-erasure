@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
 use Illuminate\Support\Str;
+use Lenorix\LaravelDataErasure\ErasureConfig;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
 use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
 use Lenorix\LaravelDataErasure\LaravelDataErasure;
@@ -31,11 +32,13 @@ final class BatchBuilder
     public function __construct(
         private readonly LaravelDataErasure $erasure,
         private readonly Registrar $registrar,
+        private readonly ErasureConfig $config,
     ) {}
 
     /**
-     * One effective date for every operation of the batch. Defaults to now,
-     * which leaves no time to cancel: set a date in the future to allow it.
+     * One effective date for every operation of the batch. Without it, the
+     * batch becomes effective after `defaults.effective_delay_days` (7), which
+     * is the window to cancel it.
      */
     public function effectiveAt(DateTimeInterface|string $date): self
     {
@@ -76,7 +79,7 @@ final class BatchBuilder
         }
 
         $groupId = strtolower((string) Str::ulid());
-        $effectiveAt = $this->effectiveAt ?? CarbonImmutable::now('UTC')->setMicrosecond(0);
+        $effectiveAt = $this->effectiveAt ?? CarbonImmutable::now('UTC')->setMicrosecond(0)->addDays($this->config->defaultEffectiveDelayDays());
 
         $records = [];
 

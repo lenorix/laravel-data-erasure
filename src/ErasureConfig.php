@@ -104,4 +104,18 @@ final readonly class ErasureConfig
 
         return $value;
     }
+
+    /**
+     * Days between the registration and the effective date when none is given.
+     */
+    public function defaultEffectiveDelayDays(): int
+    {
+        $value = $this->config->get('data-erasure.defaults.effective_delay_days', 7);
+
+        if (! is_int($value) || $value < 0) {
+            throw new InvalidConfigurationException('data-erasure.defaults.effective_delay_days must be an integer of 0 or more.');
+        }
+
+        return $value;
+    }
 }

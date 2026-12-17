@@ -70,7 +70,8 @@ it('a dry run changes nothing in the database nor in the journal', function () {
 
     expect($result->dryRun)->toBeTrue()
         ->and($result->eligible)->toBe(3)
-        ->and($result->deleted)->toBe(0)
+        ->and($result->deleted)->toBe(3)
+        ->and($result->journalRemoved)->toBe(3)
         ->and(dbState())->toBe($state)
         ->and(file_get_contents($this->journalDir.'/erasure-log.jsonl'))->toBe($journal);
 })->group('INV-094');
@@ -127,7 +128,7 @@ it('exposes erasure:prune with a dry run', function () {
     seedRetention($this->journalDir);
     $this->travelTo(CarbonImmutable::parse('2026-12-20', 'UTC'));
 
-    $this->artisan('erasure:prune --dry-run')->expectsOutputToContain('3 request(s) would be removed')->assertExitCode(0);
+    $this->artisan('erasure:prune --dry-run')->expectsOutputToContain('3 request(s) would be removed from the database and 3 from 1 journal(s)')->assertExitCode(0);
     expect(ErasureRequest::withTrashed()->count())->toBe(7);
 
     $this->artisan('erasure:prune')->expectsOutputToContain('Removed 3')->assertExitCode(0);

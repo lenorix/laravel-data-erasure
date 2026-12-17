@@ -24,6 +24,8 @@ class TestCase extends Orchestra
         $this->journalDir = sys_get_temp_dir().'/erasure-test-'.bin2hex(random_bytes(6));
         config()->set('data-erasure.journal.path', $this->journalDir.'/erasure-log.jsonl');
         config()->set('data-erasure.journal.fsync', false);
+        // Tests register requests and run them at once; the delay has its own tests.
+        config()->set('data-erasure.defaults.effective_delay_days', 0);
 
         Schema::create('users', function (Blueprint $table) {
             $table->id();

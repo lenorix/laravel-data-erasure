@@ -319,3 +319,63 @@ it('prunes a batch only when every one of its requests is expired', function () 
 it('has a builder that can only be created through the facade', function () {
     expect(LaravelDataErasure::table('orders'))->toBeInstanceOf(ErasureBuilder::class);
 });
+
+it('reports in a dry run exactly what a real prune removes, batches included', function () {
+    $result = registerBatch('2000-01-01');
+    $ids = $result->requestIds();
+
+    // One request of the batch is still pending, so the whole batch stays; a lone old request goes.
+    ErasureRequest::withinPackageOperation(function () use ($ids) {
+        foreach ([$ids[0], $ids[1]] as $id) {
+            ErasureRequest::query()->findOrFail($id)->forceFill(['executed_at' => '2000-01-02 00:00:00'])->save();
+        }
+    });
+    $lone = LaravelDataErasure::table('users')->whereKey(7)->effectiveAt('2000-01-01')->register()->record->id;
+    ErasureRequest::withinPackageOperation(
+        fn () => ErasureRequest::query()->findOrFail($lone)->forceFill(['executed_at' => '2000-01-02 00:00:00'])->save(),
+    );
+
+    $now = CarbonImmutable::parse('2026-12-20', 'UTC');
+    $journal = file_get_contents($this->journalDir.'/erasure-log.jsonl');
+
+    $dry = app(Pruner::class)->prune(true, $now);
+
+    expect(file_get_contents($this->journalDir.'/erasure-log.jsonl'))->toBe($journal)
+        ->and(ErasureRequest::withTrashed()->count())->toBe(4);
+
+    $real = app(Pruner::class)->prune(false, $now);
+
+    expect($dry->deleted)->toBe($real->deleted)->toBe(1)
+        ->and($dry->journalRemoved)->toBe($real->journalRemoved)
+        ->and($dry->journalsCompacted)->toBe($real->journalsCompacted)
+        ->and($dry->hasErrors())->toBeFalse();
+});
+
+it('makes a request effective after the configured delay when no date is given', function () {
+    config()->set('data-erasure.defaults.effective_delay_days', 7);
+    $this->travelTo(CarbonImmutable::parse('2026-12-17 10:00:00', 'UTC'));
+
+    $single = LaravelDataErasure::table('users')->whereKey(1)->register()->record;
+    $batch = LaravelDataErasure::batch()->add(fn ($e) => $e->table('orders')->whereKey(1, 'user_id')->delete())->register();
+
+    expect($single->effectiveAt->toIso8601ZuluString())->toBe('2026-12-24T10:00:00Z')
+        ->and($batch->results[0]->record->effectiveAt->toIso8601ZuluString())->toBe('2026-12-24T10:00:00Z');
+
+    app(Executor::class)->process();
+
+    expect(FakeStrategy::$calls)->toBe([]);
+});
+
+it('keeps an explicit effective date over the default delay', function () {
+    config()->set('data-erasure.defaults.effective_delay_days', 7);
+
+    $record = LaravelDataErasure::table('users')->whereKey(1)->effectiveAt('2030-01-01')->register()->record;
+
+    expect($record->effectiveAt->toIso8601ZuluString())->toBe('2030-01-01T00:00:00Z');
+});
+
+it('validates the default delay', function () {
+    config()->set('data-erasure.defaults.effective_delay_days', -1);
+
+    app(ErasureConfig::class)->defaultEffectiveDelayDays();
+})->throws(InvalidConfigurationException::class);

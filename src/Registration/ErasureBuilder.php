@@ -9,6 +9,7 @@ use DateTimeInterface;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\Str;
 use Lenorix\LaravelDataErasure\Enums\ErasureStrategy;
+use Lenorix\LaravelDataErasure\ErasureConfig;
 use Lenorix\LaravelDataErasure\ErasureRecord;
 use Lenorix\LaravelDataErasure\Exceptions\InvalidErasureRecordException;
 use Lenorix\LaravelDataErasure\Exceptions\PersistenceFailedException;
@@ -155,7 +156,7 @@ final class ErasureBuilder
             recordId: $this->recordId,
             strategy: $this->strategy,
             payload: $this->payload(),
-            effectiveAt: $batchEffectiveAt ?? $this->effectiveAt ?? $now,
+            effectiveAt: $batchEffectiveAt ?? $this->effectiveAt ?? $now->addDays((new ErasureConfig($this->config))->defaultEffectiveDelayDays()),
             executedAt: null,
             createdAt: $now,
             updatedAt: $now,

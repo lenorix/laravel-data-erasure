@@ -45,6 +45,9 @@ return [
         'path' => storage_path('erasure/erasure-log.jsonl'),  // local file of this machine
         'fsync' => true,
     ],
+    'defaults' => [
+        'effective_delay_days' => 7,     // delay before a request is executed when no date is given (0 = immediately)
+    ],
     'batches' => [
         'cancel_margin_seconds' => 5,    // a batch cannot be cancelled this close to its effective date
     ],
@@ -75,7 +78,7 @@ use Lenorix\LaravelDataErasure\Facades\LaravelDataErasure;
 LaravelDataErasure::model($user)->delete()->register();
 ```
 
-That is all your code does. The request is saved in the table and in the journal file (`storage/erasure/erasure-log.jsonl`). Nothing is erased yet.
+That is all your code does. The request is saved in the table and in the journal file (`storage/erasure/erasure-log.jsonl`). Nothing is erased yet: by default a request becomes effective 7 days after it is registered (`defaults.effective_delay_days`), which is the window to cancel it. Pass `->effectiveAt(now())` to erase at once.
 
 **3. The scheduler executes it.** `erasure:process` deletes the row. To erase more than a row (related data, files, a search index, a CRM), use a [custom strategy](#custom-strategy-your-own-logic) instead of `delete()`.
 
@@ -107,7 +110,7 @@ LaravelDataErasure::model($user)->delete()->register();                       //
 LaravelDataErasure::model($user)->redact(['email' => null, 'phone' => null])->register();
 ```
 
-`delete()`, `redact()` and `custom()` only choose the strategy. **Nothing is erased until the request is executed.** The default strategy is `custom`, so forgetting to choose one never deletes a row.
+`delete()`, `redact()` and `custom()` only choose the strategy. **Nothing is erased until the request is executed**, and without `effectiveAt()` that happens after `defaults.effective_delay_days` (7 days). The default strategy is `custom`, so forgetting to choose one never deletes a row.
 
 `register()` returns a `PersistenceResult`. Writing is best effort: the journal is written first, then the database, and one side failing does not discard the other. Check `$result->degraded()`; it throws `PersistenceFailedException` only if **both** failed. Retry a degraded registration, keeping its ULID, with `LaravelDataErasure::persist($result->record)`.
 
@@ -138,7 +141,7 @@ Each operation is an independent request (own ULID, own line in the journal); th
 
 - **Order:** operations run in the order they were added (by ULID). There are no dependencies between them: register children before parents, or use `ON DELETE CASCADE`. If one operation fails, the others still run and the batch stays `partial` until it is retried.
 - **Progress:** `LaravelDataErasure::batch($id)->status()` returns `executed` of `total` (`$status->progress()` is `"1/3"`) and a `BatchState`: `NotStarted`, `Partial`, `Complete` or `Cancelled`.
-- **Cancelling:** `LaravelDataErasure::batch($id)->cancel()` cancels the whole batch or nothing. It is refused once any operation was executed, and from `cancel_margin_seconds` (5 by default) before the effective date, so the executor can never be running it. The default effective date is *now*: set a date in the future if you want a window to cancel. One operation of a batch cannot be cancelled alone.
+- **Cancelling:** `LaravelDataErasure::batch($id)->cancel()` cancels the whole batch or nothing. It is refused once any operation was executed, and from `cancel_margin_seconds` (5 by default) before the effective date, so the executor can never be running it. Without `effectiveAt()` the batch becomes effective after `defaults.effective_delay_days` (7), which is the window to cancel it; with `effectiveAt(now())` there is none. One operation of a batch cannot be cancelled alone.
 - **Pruning:** a batch is forgotten as a unit, when all of its operations have expired.
 - Recovery needs nothing special: every operation carries its `group_id` in the journal.
 

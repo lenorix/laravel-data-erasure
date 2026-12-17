@@ -9,7 +9,7 @@ use Lenorix\LaravelDataErasure\Retention\Pruner;
 
 final class PruneCommand extends Command
 {
-    protected $signature = 'erasure:prune {--dry-run : Only count the requests that would be removed}';
+    protected $signature = 'erasure:prune {--dry-run : Show what would be removed, with the same rules, without changing anything}';
 
     protected $description = 'Physically remove the finished erasure requests whose retention has expired';
 
@@ -18,9 +18,13 @@ final class PruneCommand extends Command
         $result = $pruner->prune((bool) $this->option('dry-run'));
 
         if ($result->dryRun) {
-            $this->info("{$result->eligible} request(s) would be removed. Nothing was changed.");
+            $this->info("Dry run: {$result->deleted} request(s) would be removed from the database and {$result->journalRemoved} from {$result->journalsCompacted} journal(s). Nothing was changed.");
 
-            return self::SUCCESS;
+            foreach ($result->errors as $error) {
+                $this->error($error);
+            }
+
+            return $result->hasErrors() ? self::FAILURE : self::SUCCESS;
         }
 
         $this->info("Removed {$result->deleted} request(s) from the database and {$result->journalRemoved} from {$result->journalsCompacted} journal(s).");
