@@ -150,14 +150,14 @@ it('executes one request explicitly with the same conditions', function () {
     $request = due();
     $future = due(['effective_at' => now()->addDay()]);
 
-    expect(LaravelDataErasure::execute($request->id)->executed)->toBe(1)
-        ->and(LaravelDataErasure::execute($future->id)->skipped)->toBe(1)
-        ->and(LaravelDataErasure::execute($request->id)->skipped)->toBe(1)
+    expect(executor()->execute($request->id)->executed)->toBe(1)
+        ->and(executor()->execute($future->id)->skipped)->toBe(1)
+        ->and(executor()->execute($request->id)->skipped)->toBe(1)
         ->and(FakeStrategy::$calls)->toHaveCount(1);
 });
 
 it('reports an unknown request on explicit execution', function () {
-    LaravelDataErasure::execute('01j9zk3m4n5p6q7r8s9t0v1w2x');
+    executor()->execute('01j9zk3m4n5p6q7r8s9t0v1w2x');
 })->throws(RequestNotFoundException::class);
 
 it('does not apply a request that was cancelled while it waited for its turn', function () {
