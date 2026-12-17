@@ -57,7 +57,7 @@ final class ProcessCommand extends Command
             return $pausedIsFailure ? self::FAILURE : self::SUCCESS;
         }
 
-        $command->info("Examined {$summary->examined}: {$summary->executed} executed, {$summary->failed} failed, {$summary->skipped} skipped, {$summary->locked} locked by another process.");
+        $command->info("Examined {$summary->examined}: {$summary->executed} executed, {$summary->failed} failed, {$summary->skipped} skipped, {$summary->locked} locked by another process, {$summary->waiting} waiting for an earlier operation of their batch.");
 
         foreach ($summary->failures as $failure) {
             $command->error($failure);

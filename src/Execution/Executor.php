@@ -73,6 +73,14 @@ final readonly class Executor
 
         $ids = $this->select($mode, $connection, $since, $now)->lazyById(200, 'id');
 
+        // The operations of a batch run in order (by ULID): one does not run while an earlier one
+        // of its batch has not been executed. A batch is held back for the rest of this run by
+        // anything but proof that the operation is executed: group => the operation that holds it.
+        /** @var array<string, string> $blockedBy */
+        $blockedBy = [];
+        /** @var array<string, int> $waiting */
+        $waiting = [];
+
         foreach ($ids as $request) {
             // An import may start while this run is going: stop before the next request.
             if ($this->importLock->held()) {
@@ -81,7 +89,24 @@ final readonly class Executor
                 break;
             }
 
-            $this->attempt($request->id, $mode, $connection, $since, $now, $summary);
+            $group = $request->group_id;
+
+            if ($group !== null && isset($blockedBy[$group])) {
+                $summary->waiting++;
+                $waiting[$group] = ($waiting[$group] ?? 0) + 1;
+
+                continue;
+            }
+
+            $executed = $this->attempt($request->id, $mode, $connection, $since, $now, $summary);
+
+            if (! $executed && $group !== null) {
+                $blockedBy[$group] = $request->id;
+            }
+        }
+
+        foreach ($waiting as $group => $count) {
+            $summary->warnings[] = "Batch {$group}: {$count} operation(s) wait for {$blockedBy[$group]}, which is not executed. They run in order, so they will be tried again once it is.";
         }
 
         return $summary;
@@ -115,34 +140,38 @@ final readonly class Executor
         return $query;
     }
 
-    private function attempt(string $id, ErasureExecutionMode $mode, ?string $connection, ?CarbonImmutable $since, CarbonImmutable $now, ExecutionSummary $summary): void
+    /**
+     * @return bool Whether the request is known to be executed: only that lets the rest of its batch go on.
+     */
+    private function attempt(string $id, ErasureExecutionMode $mode, ?string $connection, ?CarbonImmutable $since, CarbonImmutable $now, ExecutionSummary $summary): bool
     {
         $summary->examined++;
 
         try {
-            $this->lock->run($id, function () use ($id, $mode, $connection, $since, $now, $summary): void {
-                $this->attemptLocked($id, $mode, $connection, $since, $now, $summary);
-            });
+            return $this->lock->run($id, fn (): bool => $this->attemptLocked($id, $mode, $connection, $since, $now, $summary));
         } catch (ConcurrencyException) {
             $summary->locked++;
+
+            return false;
         }
     }
 
-    private function attemptLocked(string $id, ErasureExecutionMode $mode, ?string $connection, ?CarbonImmutable $since, CarbonImmutable $now, ExecutionSummary $summary): void
+    private function attemptLocked(string $id, ErasureExecutionMode $mode, ?string $connection, ?CarbonImmutable $since, CarbonImmutable $now, ExecutionSummary $summary): bool
     {
         $row = ErasureRequest::withTrashed()->find($id);
 
         if ($row === null || $row->trashed() || ! $this->eligible($row, $mode, $connection, $since, $now)) {
             $summary->skipped++;
 
-            return;
+            // Another process executed it meanwhile: that is proof, in a normal run.
+            return $mode === ErasureExecutionMode::Normal && $row !== null && ! $row->trashed() && $row->executed_at !== null;
         }
 
         // A batch with any cancelled request is cancelled as a whole.
         if ($row->group_id !== null && ErasureRequest::withTrashed()->where('group_id', $row->group_id)->whereNotNull('deleted_at')->exists()) {
             $summary->skipped++;
 
-            return;
+            return false;
         }
 
         $record = ErasureRecord::fromModel($row);
@@ -154,7 +183,7 @@ final readonly class Executor
             $summary->failures[] = "{$id}: {$exception->getMessage()}";
             $this->events->dispatch(new ErasureFailed($record, $exception->getMessage(), $exception, $mode));
 
-            return;
+            return false;
         }
 
         $result = $this->record($row, $record, $now, $summary);
@@ -164,11 +193,13 @@ final readonly class Executor
             $summary->failures[] = "{$id}: applied but the execution could not be recorded; it will be applied again.";
             $this->events->dispatch(new ErasureFailed($record, 'The execution could not be recorded.', $result->databaseError, $mode));
 
-            return;
+            return false;
         }
 
         $summary->executed++;
         $this->events->dispatch(new ErasureExecuted($result->record, $mode));
+
+        return true;
     }
 
     private function eligible(ErasureRequest $row, ErasureExecutionMode $mode, ?string $connection, ?CarbonImmutable $since, CarbonImmutable $now): bool

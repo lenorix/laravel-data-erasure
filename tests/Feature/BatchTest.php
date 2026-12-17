@@ -37,6 +37,7 @@ use Lenorix\LaravelDataErasure\Registration\ErasureBuilder;
 use Lenorix\LaravelDataErasure\Retention\Pruner;
 use Lenorix\LaravelDataErasure\Retention\RetentionPolicy;
 use Lenorix\LaravelDataErasure\Support\ImportLock;
+use Lenorix\LaravelDataErasure\Support\RequestLock;
 use Lenorix\LaravelDataErasure\Tests\Support\FakeStrategy;
 use Lenorix\LaravelDataErasure\Tests\Support\RandomRecords;
 
@@ -158,8 +159,8 @@ it('reports the progress of a batch as executed of total', function () {
     $partial = $batch->status();
 
     expect($partial->state)->toBe(BatchState::Partial)
-        ->and($partial->progress())->toBe('2/3')
-        ->and($partial->pending)->toBe(1)
+        ->and($partial->progress())->toBe('1/3')
+        ->and($partial->pending)->toBe(2)
         ->and($partial->isComplete())->toBeFalse();
 
     FakeStrategy::$failing = [];
@@ -170,17 +171,126 @@ it('reports the progress of a batch as executed of total', function () {
         ->and($batch->status()->isComplete())->toBeTrue();
 });
 
-it('executes the operations in id order and keeps going when one fails', function () {
+it('executes the operations in id order', function () {
+    $result = registerBatch();
+
+    $summary = app(Executor::class)->process();
+
+    expect(array_column(FakeStrategy::$calls, 0))->toBe($result->requestIds())
+        ->and($summary->executed)->toBe(3)
+        ->and($summary->waiting)->toBe(0);
+});
+
+it('does not run an operation while an earlier one of its batch is not executed', function () {
     $result = registerBatch();
     $ids = $result->requestIds();
     FakeStrategy::$failing[$ids[0]] = true;
 
     $summary = app(Executor::class)->process();
 
-    expect(array_column(FakeStrategy::$calls, 0))->toBe($ids)
+    expect(array_column(FakeStrategy::$calls, 0))->toBe([$ids[0]])
         ->and($summary->failed)->toBe(1)
-        ->and($summary->executed)->toBe(2);
+        ->and($summary->executed)->toBe(0)
+        ->and($summary->waiting)->toBe(2)
+        ->and($summary->warnings)->toHaveCount(1)
+        ->and($summary->warnings[0])->toContain($ids[0])->toContain($result->id)
+        ->and($summary->hasErrors())->toBeTrue();
+})->group('INV-096');
+
+it('lets the operations before the failed one run and holds the ones after it', function () {
+    $result = registerBatch();
+    $ids = $result->requestIds();
+    FakeStrategy::$failing[$ids[1]] = true;
+
+    $summary = app(Executor::class)->process();
+
+    expect(array_column(FakeStrategy::$calls, 0))->toBe([$ids[0], $ids[1]])
+        ->and($summary->executed)->toBe(1)
+        ->and($summary->failed)->toBe(1)
+        ->and($summary->waiting)->toBe(1);
+})->group('INV-096');
+
+it('tries the failed operation first on the next run and then the ones that waited', function () {
+    $result = registerBatch();
+    $ids = $result->requestIds();
+    FakeStrategy::$failing[$ids[1]] = true;
+    app(Executor::class)->process();
+
+    FakeStrategy::$failing = [];
+    FakeStrategy::$calls = [];
+    $summary = app(Executor::class)->process();
+
+    expect(array_column(FakeStrategy::$calls, 0))->toBe([$ids[1], $ids[2]])
+        ->and($summary->executed)->toBe(2)
+        ->and($summary->waiting)->toBe(0)
+        ->and(LaravelDataErasure::batch($result->id)->status()->isComplete())->toBeTrue();
+})->group('INV-096');
+
+it('holds back a batch while another process works on an earlier operation of it', function () {
+    app()->singleton(RequestLock::class, fn ($app) => new RequestLock($app->make('cache'), 0));
+    app()->forgetInstance(Executor::class);
+    $result = registerBatch();
+    $ids = $result->requestIds();
+    $held = Cache::getStore()->lock('laravel-data-erasure:request:'.$ids[0], 30);
+    $held->get();
+
+    try {
+        $summary = app(Executor::class)->process();
+    } finally {
+        $held->release();
+    }
+
+    expect($summary->locked)->toBe(1)
+        ->and($summary->waiting)->toBe(2)
+        ->and($summary->executed)->toBe(0)
+        ->and(FakeStrategy::$calls)->toBe([]);
+})->group('INV-096');
+
+it('does not hold back a batch whose earlier operation another process has just executed', function () {
+    $result = registerBatch();
+    $ids = $result->requestIds();
+    $done = false;
+    // Another process finishes the first operation after this run has listed it.
+    Event::listen('eloquent.retrieved: '.ErasureRequest::class, function (ErasureRequest $row) use ($ids, &$done): void {
+        if (! $done && $row->id === $ids[0]) {
+            $done = true;
+            DB::table('erasure_requests')->where('id', $ids[0])->update(['executed_at' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s')]);
+        }
+    });
+
+    $summary = app(Executor::class)->process();
+
+    expect(array_column(FakeStrategy::$calls, 0))->toBe([$ids[1], $ids[2]])
+        ->and($summary->executed)->toBe(2)
+        ->and($summary->waiting)->toBe(0);
 });
+
+it('does not hold back requests that are not in a batch', function () {
+    $result = registerBatch();
+    $ids = $result->requestIds();
+    FakeStrategy::$failing[$ids[0]] = true;
+    $alone = LaravelDataErasure::table('other')->whereKey(1)->effectiveAt(CarbonImmutable::parse('-1 day', 'UTC'))->custom()->register();
+
+    $summary = app(Executor::class)->process();
+
+    expect(array_column(FakeStrategy::$calls, 0))->toContain($alone->record->id)
+        ->and($summary->executed)->toBe(1)
+        ->and($summary->waiting)->toBe(2);
+});
+
+it('holds back the rest of a batch in a replay when one operation fails', function () {
+    $result = registerBatch();
+    $ids = $result->requestIds();
+    app(Executor::class)->process();
+    FakeStrategy::$calls = [];
+    FakeStrategy::$failing[$ids[1]] = true;
+
+    $summary = app(Executor::class)->replay();
+
+    expect(array_column(FakeStrategy::$calls, 0))->toBe([$ids[0], $ids[1]])
+        ->and($summary->failed)->toBe(1)
+        ->and($summary->waiting)->toBe(1);
+})->group('INV-096');
 
 it('does not know a batch that does not exist', function () {
     LaravelDataErasure::batch('01j9zk3m4n5p6q7r8s9t0v1w2x')->status();

@@ -23,6 +23,9 @@ final class ExecutionSummary
     /** Another process was working on them. */
     public int $locked = 0;
 
+    /** Not tried because an earlier operation of their batch was not executed in this run. */
+    public int $waiting = 0;
+
     /** An import was running: nothing was examined, the next run will do it. */
     public bool $paused = false;
 

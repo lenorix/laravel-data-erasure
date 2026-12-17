@@ -57,7 +57,7 @@ LaravelDataErasure::batch($result->id)->status()->progress();   // "1/2"
 LaravelDataErasure::batch($result->id)->cancel();               // whole batch or nothing
 ```
 
-A batch shares one effective date, cannot be edited once registered, cannot be cancelled once any operation executed or `batches.cancel_margin_seconds` before its date, and a single operation of it cannot be cancelled alone.
+Operations run in the order they were added, and an operation does not run while an earlier one of its batch is not executed: put a step first when a later one depends on it (for example an external service before the local row that identifies the person there). A failing operation holds the rest of its batch until it is fixed. A batch shares one effective date, cannot be edited once registered, cannot be cancelled once any operation executed or `batches.cancel_margin_seconds` before its date, and a single operation of it cannot be cancelled alone.
 
 ## Custom strategy
 

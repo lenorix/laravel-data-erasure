@@ -2,6 +2,10 @@
 
 All notable changes to `laravel-data-erasure` are documented here.
 
+## Unreleased
+
+- **Behaviour change:** the operations of a batch now run in order, and one does not run while an earlier one of its batch is not executed. A failure, a lock held by another process or an execution that could not be recorded holds the rest of the batch until the next run, which tries that operation first. Before, the others still ran. `ExecutionSummary` has a new `waiting` count and `erasure:process` names the operation that holds each batch back.
+
 ## 0.1.1 - 2026-12-17
 
 - README: the installation steps now use the real publish tags, `data-erasure-migrations` and `data-erasure-config` (the documented `laravel-data-erasure-*` tags published nothing). The README is also reorganised: self-repair sits next to the executor, and the import lock next to recovery.

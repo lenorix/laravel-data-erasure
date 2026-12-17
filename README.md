@@ -148,12 +148,12 @@ $batch->id;   // the group id: keep it wherever your application tracks the eras
 
 Each operation is an independent request (own ULID, own line in the journal); the batch only relates them with a shared `group_id` and a single `effective_at`. `add()` also accepts an already built operation. A batch needs at least one operation, and it is written to the journal together, in order.
 
-- **Order:** operations run in the order they were added (by ULID). There are no dependencies between them: register children before parents, or use `ON DELETE CASCADE`. If one operation fails, the others still run and the batch stays `partial` until it is retried.
+- **Order:** operations run in the order they were added (by ULID), and **one does not run while an earlier operation of its batch is not executed**. If an operation fails, is locked by another process or cannot be recorded, the rest of the batch waits: `erasure:process` counts those operations as waiting, names the one that holds them back, and the next run tries that one first and then the rest. This is what lets a step depend on an earlier one (for example, erasing in an external service before the local rows that identify the person there). In a replay the same applies within the run. The operations of other batches and the requests that belong to no batch are not held back.
 - **Progress:** `LaravelDataErasure::batch($id)->status()` returns `executed` of `total` (`$status->progress()` is `"1/3"`) and a `BatchState`: `NotStarted`, `Partial`, `Complete` or `Cancelled`.
 - **Cancelling:** `LaravelDataErasure::batch($id)->cancel()` cancels the whole batch or nothing. It is refused once any operation was executed, and from `cancel_margin_seconds` (5 by default) before the effective date, so the executor can never be running it. Without `effectiveAt()` the batch becomes effective after `defaults.effective_delay_days` (7), which is the window to cancel it; with `effectiveAt(now())` there is none. One operation of a batch cannot be cancelled alone.
 - **Pruning:** a batch is forgotten as a unit, when all of its operations have expired.
 - Recovery needs nothing special: every operation carries its `group_id` in the journal.
-- **Limits to know.** The batch stores no size: `Complete` means "every request that exists was executed". A crash in the middle of the journal write, or an identity conflict on one request while importing, can leave a batch with fewer operations that still reads `Complete`; keep the number you registered if that matters to you. A batch reads `Cancelled` as soon as one request is cancelled, even if another one ran before: the cancellation prevails.
+- **Limits to know.** An operation that keeps failing holds the rest of its batch, and a batch cannot be cancelled once its date is near (`cancel_margin_seconds`) or any of its operations ran, so the way out is to fix the cause. The batch stores no size, so a missing operation cannot be told from one that never existed (a partial import or repair can leave a later operation without the earlier one, and it will run). With `erasure:replay --connection`, a sibling of another connection is outside the filter and does not hold the others. The batch stores no size: `Complete` means "every request that exists was executed". A crash in the middle of the journal write, or an identity conflict on one request while importing, can leave a batch with fewer operations that still reads `Complete`; keep the number you registered if that matters to you. A batch reads `Cancelled` as soon as one request is cancelled, even if another one ran before: the cancellation prevails.
 
 ## Executing requests
 
@@ -200,7 +200,7 @@ Important:
 - **Do not `return false`** from a listener that does not handle the request: Laravel stops calling the remaining listeners and nobody would confirm it.
 - The package cannot know that a listener is missing. Covering every place that holds personal data is your responsibility.
 - Strategies must be **idempotent**: a request can be applied again by replay.
-- In replay, `$event->mode` is `ErasureExecutionMode::Replay`. External services (Stripe, CRM…) are not restored by your backup, so decide there whether to repeat their calls.
+- In replay, `$event->mode` is `ErasureExecutionMode::Replay`. External services (a payment provider, a CRM…) are not restored by your backup, so decide there whether to repeat their calls.
 
 ## Recovering after a restore
 
